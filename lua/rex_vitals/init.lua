@@ -13,6 +13,7 @@ local DEFAULTS = {
   colors = {
     cpu = "blue", memory = "magenta", gpu = "green", disk = "yellow",
     network = "cyan", alert = "red", warning = "yellow",
+    track = { light = "#e4e6ea", dark = 236 }, -- behind graphs, and the cursor
   },
 }
 
@@ -50,7 +51,7 @@ function M.setup(opts)
   rex.action{
     name = "vitals",
     title = "Open Vitals",
-    description = "Show how busy the session's machine is.",
+    description = "Show how busy your machines are, and with what.",
     run = function(ctx)
       local split, err = rex.session.new_split{
         anchor_id = ctx.block_id,

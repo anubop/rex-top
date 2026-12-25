@@ -1,6 +1,4 @@
 -- Made-up machines, for pictures of Vitals that show nobody's own.
-local reading = require("rex_vitals.reading")
-
 local M = {}
 
 local GB = 1024 * 1024 * 1024
@@ -73,7 +71,7 @@ function M.read(name, step, resource)
     memory = { total = m.ram * GB, used = near(m.memory, 0.05) * m.ram * GB },
     disk = { name = "/", total = m.size * GB, used = m.disk * m.size * GB },
     rates = { received = net * 0.8, sent = net * 0.2 },
-    gpus = {}, resource = resource or "cpu", uses = {},
+    gpus = {}, resource = resource, uses = resource and {},
   }
   for i, gpu in ipairs(m.gpus) do
     now.gpus[i] = {
@@ -83,6 +81,7 @@ function M.read(name, step, resource)
     }
   end
   if resource == "disk" then now.volumes = { now.disk } end
+  if not resource then return now end
   local pid = 300
   for i, program in ipairs(m.programs) do
     local count, cpu, memory = program[2], program[3], program[4] * GB
@@ -106,12 +105,6 @@ function M.read(name, step, resource)
     end
   end
   return now
-end
-
-function M.history(name, steps)
-  local history = reading.history()
-  for step = 1, steps do reading.remember(history, M.read(name, step)) end
-  return history
 end
 
 return M

@@ -128,7 +128,7 @@ M.reading = HEAD .. GPU .. [==[
     var last = new Dictionary<int, double>(); var closed = new HashSet<int>();
     long lastIdle = 0, lastTotal = 0; int cores = Environment.ProcessorCount;
     var cards = Cards(); var busy = new long[cards.Count][]; double asked = 0;
-    for (;;) {
+    for (int wait = 700;; wait = seconds * 1000) {
       long idle, kernel, user;
       GetSystemTimes(out idle, out kernel, out user);
       long total = kernel + user; // kernel time includes idle time
@@ -194,7 +194,7 @@ M.reading = HEAD .. GPU .. [==[
       }
       last = now; lastIdle = idle; lastTotal = total;
       output.WriteLine("end"); output.Flush();
-      Thread.Sleep(seconds * 1000);
+      Thread.Sleep(wait);
     }
   }
 }
@@ -290,12 +290,12 @@ M.details = HEAD .. GPU .. [==[
   }
 
   public static void Run(string resource, int seconds) {
-    for (;;) {
+    for (int wait = 700;; wait = seconds * 1000) {
       if (resource == "disk") Disk();
       else if (resource == "network") Network();
       else Gpu();
       output.WriteLine("end"); output.Flush();
-      Thread.Sleep(seconds * 1000);
+      Thread.Sleep(wait);
     }
   }
 }

@@ -1,15 +1,8 @@
 -- Run from the repository with Lua 5.1 or LuaJIT: lua test/reading_test.lua
-package.path = "lua/?.lua;" .. package.path
+package.path = "test/?.lua;" .. package.path
+local check = require("check")
 local reading = require("rex_vitals.reading")
-
-local failed, run = 0, 0
-
-local function same(got, want, what)
-  run = run + 1
-  if got == want then return end
-  failed = failed + 1
-  print(("%s: got %s, want %s"):format(what, tostring(got), tostring(want)))
-end
+local same = check.same
 
 local OUTPUT = table.concat({
   "host\tstudio\t8\t3600", "cpu\t12.5", "mem\t50\t200", "disk\t/\t10\t40",
@@ -111,9 +104,12 @@ do
   same(table.concat(full), "██", "a full column")
   same(table.concat(none), " ▁", "an empty column")
   same(table.concat(reading.column(0.75, 2)), "▄█", "a column")
-  local lines = reading.graph({ 0, 100 }, 5, 1, 100)
-  same(lines[1], "  ▁ █", "a graph with room to spare")
+  same(reading.graph({ 0, 100 }, 4, 1, 100)[1], "  ▁█", "a graph with room")
+  same(reading.graph({ 9, 0, 100 }, 2, 1, 100)[1], "▁█", "only the newest")
+  same(reading.graph({ 50 }, 1, 2, 100)[1], " ", "above half")
+  same(reading.line(0.5, 4), "██  ", "half a line")
+  same(reading.line(0.4, 4), "█▌  ", "a line that ends within a cell")
+  same(reading.line(2, 3), "███", "a line that is more than full")
 end
 
-print(("%d checks, %d failed"):format(run, failed))
-os.exit(failed == 0 and 0 or 1)
+check.finish()

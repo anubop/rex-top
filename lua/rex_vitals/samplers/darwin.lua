@@ -74,6 +74,7 @@ network() {
       printf "use\tnetwork\t%s\t%s\t%s\t%s\n",
         substr($1, at + 1), $2, $3, substr($1, 1, at - 1) }'
 }
+"$2"; echo end; sleep 1
 while "$2"; echo end; do sleep "$1" || exit; done
 ]==]
 

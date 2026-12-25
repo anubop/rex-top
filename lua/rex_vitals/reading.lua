@@ -23,14 +23,15 @@ end
 function M.lines(each)
   local rest = ""
   return function(piece)
-    rest = rest .. piece
+    local text, from = rest .. piece, 1
     while true do
-      local at = rest:find("\n", 1, true)
+      local at = text:find("\n", from, true)
       if not at then break end
-      local line = rest:sub(1, at - 1):gsub("\r$", "")
-      rest = rest:sub(at + 1)
+      local line = text:sub(from, at - 1):gsub("\r$", "")
+      from = at + 1
       each(line)
     end
+    rest = text:sub(from)
   end
 end
 
@@ -275,20 +276,27 @@ function M.column(value, height)
   return cells
 end
 
--- The newest values as vertical bars with a gap between them, in `height`
--- lines of `width` cells. A value of `top` is a full bar.
+-- The newest values as a solid area, a cell wide each, in `height` lines of
+-- `width` cells. A value of `top` reaches the top.
 function M.graph(values, width, height, top)
-  local count = math.floor((width + 1) / 2)
   local lines = {}
   for line = 1, height do lines[line] = {} end
-  for i = #values - count + 1, #values do
-    local cells = values[i] and M.column(values[i] / top, height)
-    for line = 1, height do
-      table.insert(lines[line], cells and cells[line] or " ")
-    end
+  for i = 1, width do
+    local value = values[#values - width + i]
+    local cells = value and M.column(value / top, height)
+    for line = 1, height do lines[line][i] = cells and cells[line] or " " end
   end
-  for line = 1, height do lines[line] = table.concat(lines[line], " ") end
+  for line = 1, height do lines[line] = table.concat(lines[line]) end
   return lines
+end
+
+-- A value from 0 to 1 as a line of `width` cells, to an eighth of a cell.
+function M.line(value, width)
+  local ENDS = { "▏", "▎", "▍", "▌", "▋", "▊", "▉" }
+  local eighths = math.floor(math.max(0, math.min(1, value)) * width * 8)
+  local full = math.floor(eighths / 8)
+  local text = ("█"):rep(full) .. (ENDS[eighths % 8] or "")
+  return text .. (" "):rep(width - full - (eighths % 8 > 0 and 1 or 0))
 end
 
 return M

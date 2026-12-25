@@ -1,7 +1,9 @@
 -- Draws readings. Nothing here changes a block or asks a machine anything.
 -- Whatever can be clicked is added to `targets`, as { x, y, width, height,
--- action, key }. The arrow keys can also select those with a key. block.lua
--- carries the actions out.
+-- action, row }, where row is the ID of the row it selects. block.lua carries
+-- the actions out.
+local cursor = require("rex_vitals.cursor")
+local layout = require("rex_vitals.layout")
 local reading = require("rex_vitals.reading")
 
 local M = {}
@@ -19,6 +21,7 @@ local warm = style{ fg = colors.warning }
 M.RESOURCES = { "cpu", "memory", "gpu", "disk", "network" }
 
 local function percent(value) return ("%.1f%%"):format(value) end
+local function rounded(value) return ("%.0f%%"):format(value) end
 local function rate(value) return reading.bytes(value) .. "/s" end
 local function whole(value) return ("%.0f"):format(value) end
 
@@ -43,14 +46,14 @@ local COLUMNS = {
 
 local TITLES = {
   cpu = "CPU", memory = "Memory", gpu = "GPU", disk = "Disk",
-  network = "Network",
+  network = "Network", overview = "Overview",
 }
 
 -- A resource keeps its color until it is nearly used up.
 local function tint(resource, value)
   local color = colors[resource]
   if value and value >= settings.alert_at then color = colors.alert end
-  return style{ fg = color }, style{ fg = color, bold = true }
+  return style{ fg = color }, style{ fg = color, bold = true }, color
 end
 
 local function shown(resource)
@@ -91,38 +94,100 @@ local function minor(gpus, gpu)
   return (gpu.total or 0) < (gpus[1].total or 0) / 4
 end
 
--- What to show for a machine, as { name, resource, id, values, top, text }.
-local function tiles(machine)
-  local now, history, out = machine.now, machine.history, {}
-  local function add(name, resource, value, values, id)
-    if not shown(resource) then return end
-    out[#out + 1] = {
-      name = name, resource = resource, id = id or resource, value = value,
-      values = values, top = 100, text = ("%.0f%%"):format(value or 0),
-    }
+-- Networks have no "full", so theirs is a tenfold for each sixth of the way,
+-- from 1 KB a second to 1 GB.
+local function speed(value)
+  return math.max(0, math.min(1, math.log(value / 1000) / math.log(1e6)))
+end
+
+-- Two digits are enough where there is little room.
+local function round(value)
+  return (value < 9.95 and "%.1f" or "%.0f"):format(value)
+end
+
+local function short_rate(value)
+  local count, unit = reading.bytes(value):match("^(%S+) (%S+)$")
+  return ("%s %s/s"):format(round(tonumber(count)), unit)
+end
+
+-- Two sizes in the unit of the second: "9.1 / 16 GB".
+local function short(part)
+  if not part.used or not part.total or part.total <= 0 then return nil end
+  local total, unit = reading.bytes(part.total):match("^(%S+) (%S+)$")
+  total = tonumber(total)
+  return ("%s / %s %s"):format(
+    round(total * part.used / part.total), round(total), unit)
+end
+
+-- What to show for a machine: a list of { id, resource, name, level, text,
+-- note, past }. level goes from 0 to 1, and is nil before the first reading of
+-- it. past is its history.
+function M.tiles(machine)
+  local now, out = machine.now, {}
+  if not now then return out end
+  local function add(tile)
+    if not shown(tile.resource) then return end
+    tile.id = tile.id or tile.resource
+    tile.name = tile.name or TITLES[tile.resource]
+    tile.level = tile.value and tile.value / 100
+    tile.past = tile.past or machine.history[tile.resource]
+    tile.text = tile.text or tile.value and rounded(tile.value) or "–"
+    out[#out + 1] = tile
   end
-  if now.cpu then add("CPU", "cpu", now.cpu, history.cpu) end
+  add{
+    resource = "cpu", value = now.cpu,
+    note = now.cores and ("%d threads"):format(now.cores),
+  }
   if now.memory then
-    add("Memory", "memory", reading.share(now.memory), history.memory)
+    add{
+      resource = "memory", value = reading.share(now.memory),
+      note = short(now.memory),
+    }
   end
   local cards = {}
   for _, gpu in ipairs(now.gpus or {}) do
     if not minor(now.gpus, gpu) then cards[#cards + 1] = gpu end
   end
   for _, gpu in ipairs(cards) do
-    local number = #cards > 1 and " " .. gpu.index or ""
-    add("GPU" .. number, "gpu", gpu.use or 0, history.gpus[gpu.index] or {},
-      "gpu" .. gpu.index)
+    add{
+      id = "gpu" .. gpu.index, resource = "gpu", value = gpu.use or 0,
+      name = #cards > 1 and "GPU " .. gpu.index or nil,
+      note = short(gpu) or gpu.name,
+      past = machine.history.gpus[gpu.index] or {},
+    }
   end
   if now.disk then
-    add("Disk", "disk", reading.share(now.disk), history.disk)
+    add{
+      resource = "disk", value = reading.share(now.disk),
+      note = short(now.disk),
+    }
   end
-  if now.rates and shown("network") then
-    add("Network", "network", nil, history.network)
-    out[#out].text = rate(now.rates.received + now.rates.sent)
-    out[#out].top = nil
-  end
+  local rates = now.rates
+  local total = rates and rates.received + rates.sent
+  add{
+    resource = "network", value = total and 100 * speed(total),
+    text = total and short_rate(total),
+    note = total and "↓ " .. short_rate(rates.received),
+  }
   return out
+end
+
+local OVERVIEW = { id = "overview", resource = "overview" }
+
+-- Where the cursor can be on a machine: on the machine itself, or on a tile.
+function M.stops(machine)
+  local out = M.tiles(machine)
+  table.insert(out, 1, OVERVIEW)
+  return out
+end
+
+-- A machine's pages: its overview, and one for each resource.
+function M.pages(machine) return cursor.resources(M.stops(machine)) end
+
+-- The page that the cursor is on.
+function M.page(machine, tile)
+  local stops = M.stops(machine)
+  return stops[cursor.tile(stops, tile)].resource
 end
 
 -- The top of a graph of sizes: the first round number that nothing on it
@@ -141,55 +206,100 @@ local function ceiling(values, count)
   end
 end
 
--- History as thin vertical bars, the newest at the right.
-local function bars(frame, x, y, width, height, values, top, look)
-  local count = math.floor((width + 1) / 2)
-  local empty = math.max(0, count - #values)
+-- History as a solid area on a shaded background, the newest at the right.
+local function area(frame, x, y, width, height, values, top, color)
+  local look = style{ fg = color, bg = colors.track }
   for i, line in ipairs(reading.graph(values, width, height, top)) do
-    -- Spaces are one byte each, so what is empty can be cut off.
-    frame:print(x + empty * 2, y + i - 1, look(line:sub(empty * 2 + 1)))
+    frame:print(x, y + i - 1, look(line))
   end
 end
 
-local GAP = 3   -- columns between tiles, at least
-local TILE = 9  -- columns in a tile, at least
+-- The cursor: the one name on screen with shading behind it.
+local function highlight(frame, x, y, text, color)
+  local look = style{ fg = color, bg = colors.track, bold = true }
+  frame:print(x - 1, y, look(" " .. text .. " "))
+end
 
--- A machine's resources side by side: name, value and history, height + 3
--- lines in all.
-local function row_of(ui, x, y, width, height, machine)
-  local frame, all = ui.frame, tiles(machine)
-  local most = math.max(1, math.floor((width + GAP) / (TILE + GAP)))
-  local count = math.min(#all, most)
-  local cell = math.floor((width + GAP) / math.max(1, count))
-  for i = 1, count do
-    local tile = all[i]
-    local left = x + (i - 1) * cell
-    local key = machine.id .. "/" .. tile.id
-    local look, strong = tint(tile.resource, tile.value)
-    local wide = cell - GAP - (cell - GAP + 1) % 2
-    frame:print(left, y, (ui.selected == key and strong or dim)(tile.name))
-    frame:print(left, y + 1, bold(tile.text))
-    local top = tile.top or ceiling(tile.values, math.floor((wide + 1) / 2))
-    bars(frame, left, y + 3, wide, height, tile.values, top, look)
+-- Settles which of the page's rows the cursor is on: the same as before, or
+-- when that is gone, the one that took its place. Returns nil when the cursor
+-- is above the rows.
+local function settle(ui, rows)
+  ui.order = rows
+  if ui.focus ~= "rows" then return nil end
+  local at = cursor.place(rows, ui.row)
+    or math.max(1, math.min(ui.at or 1, #rows))
+  ui.row, ui.at = rows[at] and rows[at].id, at
+  return at
+end
+
+-- Says why there are no rows. The cursor can be on that too.
+local function instead(ui, y, text)
+  text = rex.text.truncate(text, ui.width)
+  if settle(ui, {}) then
+    highlight(ui.frame, 3, y, text)
+  else
+    ui.frame:print(3, y, dim(text))
+  end
+end
+
+-- How full something is: a slim bar on a track that shows where full is.
+local function gauge(frame, x, y, height, level, color)
+  local cells = level and reading.column(level, height)
+  local look = style{ fg = color, bg = colors.track }
+  for i = 1, height do
+    frame:print(x, y + i - 1, look(cells and cells[i] or " "))
+  end
+end
+
+-- The ID of the tile with the cursor, or nil if that is on another machine.
+local function chosen(ui, machine)
+  if ui.machine ~= machine.id then return nil end
+  local stops = M.stops(machine)
+  return stops[cursor.tile(stops, ui.tile)].id
+end
+
+-- What to say about a machine as a whole: how long it has been up.
+local function status(ui, machine)
+  if ui.paused then return "paused", warm end
+  local uptime = machine.now and machine.now.uptime
+  return uptime and "up " .. reading.duration(uptime) or "", dim
+end
+
+-- A machine's tiles, plan.across in a row: a bar, and beside it a name and a
+-- value.
+local function grid(ui, x, y, width, plan, machine)
+  local frame, all = ui.frame, M.tiles(machine)
+  local across = plan.rows == 1 and math.max(1, #all) or plan.across
+  local cell = math.floor((width + layout.GAP) / across)
+  local at = chosen(ui, machine)
+  for i, tile in ipairs(all) do
+    local left = x + (i - 1) % across * cell
+    local top = y + math.floor((i - 1) / across) * (plan.tall + 1)
+    local alert = tile.resource ~= "network" and tile.level
+    local _, _, color = tint(tile.resource, alert and 100 * alert)
+    gauge(frame, left, top, plan.tall, tile.level, color)
+    if at == tile.id then
+      highlight(frame, left + 3, top, tile.name, color)
+    else
+      frame:print(left + 3, top, dim(tile.name))
+    end
+    frame:print(left + 3, top + 1, bold(tile.text))
     ui.targets[#ui.targets + 1] = {
-      x = left, y = y, width = cell - 1, height = height + 3, key = key,
-      action = {
-        type = "open", machine = machine.id, resource = tile.resource,
-      },
+      x = left, y = top, width = cell - 1, height = plan.tall,
+      action = { type = "open", machine = machine.id, tile = tile.id },
     }
   end
 end
 
-local function top_line(ui, x, y, width, name, now)
-  local note = ui.paused and "paused"
-    or now and now.uptime and "up " .. reading.duration(now.uptime) or ""
-  ui.frame:print(x, y, bold(rex.text.truncate(name, math.max(1, width - 12))))
-  right(ui.frame, x, width, y, ui.paused and warm or dim, note)
-end
-
-local function footer(ui, text)
+-- What the keys do, as far as there is room for it.
+local function footer(ui, keys)
   if ui.frame.height < 4 then return end
-  text = rex.text.truncate(text, math.max(0, ui.frame.width - 3))
+  local text = ""
+  for _, key in ipairs(keys) do
+    local longer = text .. (text ~= "" and "   " or "") .. key
+    if rex.text.width(longer) > ui.frame.width - 4 then break end
+    text = longer
+  end
   ui.frame:print(3, ui.frame.height, dim(text))
 end
 
@@ -199,34 +309,52 @@ function M.message(frame, title, text, problem)
   frame:print(3, 2, (problem and warm or dim)(text))
 end
 
--- "Name  CPU  Memory  GPU": the way back, and to the other resources.
-local function tabs(ui, machine, now, current)
-  local frame, x = ui.frame, 3
-  local name = rex.text.truncate(machine.name, 20)
-  frame:print(x, 1, dim("‹ "), bold(name))
-  local width = rex.text.width(name) + 2
-  ui.targets[#ui.targets + 1] = {
-    x = x, y = 1, width = width, action = { type = "back" },
-  }
-  x = x + width + 3
-  for _, resource in ipairs(M.RESOURCES) do
-    local title = TITLES[resource]
-    local there = shown(resource)
-      and (resource ~= "gpu" or #(now.gpus or {}) > 0)
-    if there and x + #title <= frame.width then
-      local _, strong = tint(resource)
-      local look = resource == current and strong or dim
-      frame:print(x, 1, look(title))
-      ui.targets[#ui.targets + 1] = {
-        x = x - 1, y = 1, width = #title + 2,
-        action = {
-          type = "open", machine = machine.id, resource = resource,
-        },
-      }
-      x = x + #title + 3
+-- The top of a page: a line with the machines, and one with the pages of this
+-- one. Pages that don't fit go to the next line. Returns the next free row.
+local function header(ui, list, machine, current)
+  local frame, edge = ui.frame, 3 + ui.width
+  local note, look = status(ui, machine)
+  local x, y = 3, 1
+  local function name(text, here, focused, color, action)
+    if here and focused then
+      highlight(frame, x, y, text, color)
+    else
+      frame:print(x, y,
+        (here and style{ fg = color, bold = true } or dim)(text))
     end
+    ui.targets[#ui.targets + 1] = {
+      x = x - 1, y = y, width = rex.text.width(text) + 2, action = action,
+    }
+    x = x + rex.text.width(text) + 3
   end
-  if ui.paused then right(frame, 3, ui.width, 1, warm, "paused") end
+
+  local length = 6 -- "All" and the space after it
+  for _, one in ipairs(list) do
+    length = length + rex.text.width(one.name) + 3
+  end
+  local some = not ui.alone and length + rex.text.width(note) > ui.width
+  if not ui.alone then name("All", false, false, nil, { type = "back" }) end
+  for _, one in ipairs(some and { machine } or list) do
+    local text = rex.text.truncate(one.name, math.max(1, edge - x))
+    name(text, one == machine, ui.focus == "machines", nil,
+      { type = "open", machine = one.id, tile = ui.tile })
+  end
+  if some then
+    local at = cursor.place(list, machine.id)
+    note, look = ("%d of %d"):format(at, #list), dim
+  end
+  if x + rex.text.width(note) <= edge then
+    right(frame, 3, ui.width, 1, look, note)
+  end
+
+  x, y = 3, 2
+  for _, page in ipairs(M.pages(machine)) do
+    local title = TITLES[page]
+    if x > 3 and x + #title > edge then x, y = 3, y + 1 end
+    name(title, page == current, ui.focus == "pages", colors[page],
+      { type = "open", machine = machine.id, tile = page })
+  end
+  return y + 2
 end
 
 -- Digits three lines high, for the number that a page is about.
@@ -254,146 +382,143 @@ end
 
 local AXIS = 11 -- columns for the scale beside a graph
 
-local function percent_label(value) return ("%.0f%%"):format(value) end
-
 local function ago(seconds)
   if seconds < 60 then return ("%d s ago"):format(seconds) end
   return ("%.0f min ago"):format(seconds / 60)
 end
 
--- The top of a page: what it is about in one number, two notes beside it, and
--- history below it.
+-- The top of a page: what it is about in one number, notes beside it, and
+-- history below it. Returns the next free row.
 local function hero(ui, y, height, page)
-  local frame, look = ui.frame, page.look
-  local x = numeral(frame, 3, y, page.text, look) + 4
+  local frame = ui.frame
+  local x = numeral(frame, 3, y, page.text, page.look) + 4
+  local beside = true
+  for _, note in ipairs(page.notes) do
+    beside = beside and x + rex.text.width(note) <= 3 + ui.width
+  end
   for i, note in ipairs(page.notes) do
-    local room = math.max(0, 3 + ui.width - x)
-    frame:print(x, y + i, dim(rex.text.truncate(note, room)))
-  end
-  if height > 0 and page.full then
-    -- One value along the width: tall up to it, and a faint line after.
-    local count = math.floor((ui.width + 1) / 2)
-    local full = math.max(1, math.floor(page.full / 100 * count + 0.5))
-    for line = 1, height do
-      frame:print(3, y + 3 + line, look(("█ "):rep(full)))
+    if beside then
+      frame:print(x, y + 2 - #page.notes + i, dim(note))
+    else
+      frame:print(3, y + 2 + i, dim(rex.text.truncate(note, ui.width)))
     end
-    frame:print(3 + full * 2, y + 3 + height,
-      dim(("▁"):rep(ui.width - full * 2)))
-  elseif height > 0 then
-    local width = ui.width - AXIS
-    local count = math.floor((width + 1) / 2)
-    local top = page.top or ceiling(page.values, count)
-    local label = page.top and percent_label or rate
-    bars(frame, 3, y + 4, width, height, page.values, top, look)
-    -- The scale at the right, and how far back it goes below.
-    local right_of = 3 + width + 2
-    frame:print(right_of, y + 4, dim(label(top)))
+  end
+  y = y + 4 + (beside and 0 or #page.notes)
+  if height == 0 then return y end
+  if page.full then
+    local look = style{ fg = page.color, bg = colors.track }
+    frame:print(3, y, look(reading.line(page.full / 100, ui.width)))
+    return y + 2
+  end
+  local width = ui.width - (ui.width >= 3 * AXIS and AXIS or 0)
+  local top = page.top or ceiling(page.values, width)
+  area(frame, 3, y, width, height, page.values, top, page.color)
+  if ui.width >= 3 * AXIS then -- the scale
+    local label = page.top and rounded or rate
+    frame:print(width + 5, y, dim(label(top)))
     if height > 4 then
-      frame:print(right_of, y + 4 + math.floor(height / 2),
-        dim(label(top / 2)))
+      frame:print(width + 5, y + math.floor(height / 2), dim(label(top / 2)))
     end
-    if height > 1 then frame:print(right_of, y + 3 + height, dim("0")) end
-    frame:print(3, y + 4 + height,
-      dim(ago((count - 1) * settings.interval)))
-    right(frame, 3, width, y + 4 + height, dim, "now")
+    if height > 1 then frame:print(width + 5, y + height - 1, dim("0")) end
   end
+  frame:print(3, y + height, dim(ago((width - 1) * settings.interval)))
+  right(frame, 3, width, y + height, dim, "now")
+  return y + height + 2
 end
 
 -- The least of 25, 50 and 100 that is above what a graph shows, so that a
 -- machine at rest still has a shape.
 local function scale(values, width)
   local most = 0
-  for i = math.max(1, #values - math.floor(width / 2)), #values do
+  for i = math.max(1, #values - width + 1), #values do
     most = math.max(most, values[i])
   end
   return most <= 20 and 25 or most <= 45 and 50 or 100
 end
 
-local function pages(ui, now, history)
-  local out = {}
-  local function add(page) out[#out + 1] = page end
-  if now.resource == "cpu" then
-    add{
-      text = ("%.0f%%"):format(now.cpu or 0), values = history.cpu,
-      top = scale(history.cpu, ui.width - AXIS), look = tint("cpu", now.cpu),
-      notes = { "", ("%d threads"):format(now.cores or 0) },
-    }
-  elseif now.resource == "memory" and now.memory then
-    local value = reading.share(now.memory)
-    add{
-      text = ("%.0f%%"):format(value), values = history.memory, top = 100,
-      look = tint("memory", value), notes = { "", of(now.memory) },
-    }
-  elseif now.resource == "gpu" then
+-- What a resource's page has at its top: one for each card or volume.
+local function pages(ui, machine, resource)
+  local now, history, out = machine.now, machine.history, {}
+  local function add(value, page)
+    local look, _, color = tint(resource, value)
+    page.name = page.name or page.notes[1]
+    page.text = page.text or rounded(value or 0)
+    page.look, page.color = look, color
+    out[#out + 1] = page
+  end
+  if resource == "cpu" then
+    add(now.cpu, {
+      values = history.cpu, top = scale(history.cpu, ui.width - AXIS),
+      notes = { ("%d threads"):format(now.cores or 0) },
+    })
+  elseif resource == "memory" and now.memory then
+    add(reading.share(now.memory), {
+      values = history.memory, top = 100, notes = { of(now.memory) },
+    })
+  elseif resource == "gpu" then
     for _, gpu in ipairs(now.gpus or {}) do
-      if minor(now.gpus, gpu) then break end -- the biggest come first
-      local values, note = history.gpus[gpu.index] or {}, gpu_note(gpu)
-      if gpu.used and gpu.total then
-        note = of(gpu) .. (note ~= "" and "   " or "") .. note
-      end
-      add{
-        text = ("%.0f%%"):format(gpu.use or 0), values = values,
-        top = scale(values, ui.width - AXIS), look = tint("gpu", gpu.use),
-        notes = note ~= "" and { gpu.name, note } or { "", gpu.name },
-      }
+      local values, notes = history.gpus[gpu.index] or {}, { gpu.name }
+      local size = gpu.used and gpu.total and of(gpu)
+      local note = gpu_note(gpu)
+      if size then note = size .. (note ~= "" and "   " or "") .. note end
+      if note ~= "" then notes[2] = note end
+      add(gpu.use or 0, {
+        values = values, top = scale(values, ui.width - AXIS), notes = notes,
+        size = size, small = minor(now.gpus, gpu),
+      })
     end
-  elseif now.resource == "disk" then
-    for _, volume in ipairs(now.volumes or { now.disk }) do
+  elseif resource == "disk" then
+    local found = machine.details.disk
+    for _, volume in ipairs(found and found.volumes or { now.disk }) do
       local value = reading.share(volume)
-      add{
-        text = ("%.0f%%"):format(value), full = value,
-        look = tint("disk", value), notes = { volume.name, of(volume) },
-      }
+      add(value, {
+        full = value, notes = { volume.name, of(volume) }, size = of(volume),
+      })
     end
-  elseif now.resource == "network" and now.rates then
-    add{
+  elseif resource == "network" and now.rates then
+    add(nil, {
       text = rate(now.rates.received + now.rates.sent),
-      values = history.network, look = tint("network"),
+      values = history.network,
       notes = {
         "↓ " .. rate(now.rates.received), "↑ " .. rate(now.rates.sent),
       },
-    }
+    })
   end
   return out
 end
 
-local function small_card(ui, y, gpu)
-  local note = gpu.used and gpu.total and "   " .. of(gpu) or ""
-  local text = ("%s   %.0f%%%s"):format(gpu.name, gpu.use or 0, note)
-  ui.frame:print(3, y, dim(rex.text.truncate(text, ui.width)))
-end
-
 -- What a resource looks like as a whole. Returns the next free row.
-local function summary(ui, y, now, history)
-  local all = pages(ui, now, history)
-  local height = math.floor((ui.frame.height - 13) / 3)
-  height = math.max(0, math.min(#all > 1 and 3 or 6, height))
-  if now.resource == "disk" then height = math.min(2, height) end
+local function summary(ui, y, machine, resource)
+  local all, big = pages(ui, machine, resource), 0
+  for _, page in ipairs(all) do big = big + (page.small and 0 or 1) end
+  local height = math.floor((ui.frame.height - y - 10) / 3)
+  height = math.max(0, math.min(big > 1 and 3 or 10, height))
+  if resource == "disk" then height = math.min(1, height) end
+  local lines = {}
   for i, page in ipairs(all) do
-    -- The first always shows. More need room for programs below them.
-    if i > 1 and y + height + 10 > ui.frame.height then break end
-    hero(ui, y, height, page)
-    y = y + height + (height > 0 and 5 or 4)
-    if height > 0 and not page.full then y = y + 1 end -- the times
-  end
-  if now.resource == "gpu" then
-    local before = y
-    for _, gpu in ipairs(now.gpus or {}) do
-      if minor(now.gpus, gpu) and y + 8 < ui.frame.height then
-        small_card(ui, y, gpu)
-        y = y + 1
-      end
+    -- The first always shows whole. Small ones, and those that would leave no
+    -- room for the programs, get a line each.
+    if i == 1 or not page.small and y + height + 12 < ui.frame.height then
+      y = hero(ui, y, height, page)
+    else
+      lines[#lines + 1] = page
     end
-    if y > before then y = y + 1 end
   end
-  return y
+  for _, page in ipairs(lines) do
+    if y + 4 > ui.frame.height then break end
+    local text = page.name .. "   " .. page.text
+    if page.size then text = text .. "   " .. page.size end
+    ui.frame:print(3, y, dim(rex.text.truncate(text, ui.width)))
+    y = y + 1
+  end
+  return #lines > 0 and y + 1 or y
 end
 
 -- The programs, as groups and, for open groups, their members. Also returns
 -- which of the two columns, a and b, any of them has.
-local function rows_of(now, sort, opened)
+local function rows_of(uses, sort, opened)
   local rows, busy, has = {}, {}, {}
-  for _, use in ipairs(now.uses) do -- leave out what isn't using it at all
+  for _, use in ipairs(uses) do -- leave out what isn't using it at all
     if (use.a or 0) + (use.b or 0) > 0 then
       busy[#busy + 1] = use
       has.a, has.b = has.a or use.a ~= nil, has.b or use.b ~= nil
@@ -401,14 +526,14 @@ local function rows_of(now, sort, opened)
   end
   for _, group in ipairs(reading.groups(busy, sort)) do
     local many = #group.members > 1
-    group.key = "group:" .. group.name
+    group.id = "group:" .. group.name
     group.open = many and opened[group.name]
     group.count = many and #group.members or nil
     rows[#rows + 1] = group
     if group.open then
       for _, member in ipairs(group.members) do
         rows[#rows + 1] = {
-          key = "pid:" .. member.pid, pid = member.pid, member = true,
+          id = "pid:" .. member.pid, pid = member.pid, member = true,
           name = "PID " .. member.pid, a = member.a, b = member.b,
         }
       end
@@ -417,28 +542,38 @@ local function rows_of(now, sort, opened)
   return rows, has
 end
 
-local function programs(ui, y, now, resource)
+-- What the programs of a resource can be sorted by, the usual one first.
+function M.sorts(resource, kind)
+  local columns = COLUMNS[kind] or COLUMNS[resource]
+  if #columns == 1 then return { "a" } end
+  return columns.sort and { columns.sort, "a", "b" } or { "a", "b" }
+end
+
+local function programs(ui, y, found, resource)
   local frame = ui.frame
-  local room = frame.height - y - 3 -- a heading above and the keys below
+  local room = frame.height - y - 2 -- a heading above and the keys below
   if room < 1 then return end
-  if not now.uses then
-    local text = now.problem or "Finding out which programs use it…"
-    frame:print(3, y, dim(rex.text.truncate(text, frame.width - 4)))
-    return
+  if not found or not found.uses then
+    return instead(ui, y, found and found.problem
+      or "Finding out which programs use it…")
   end
-  local columns = COLUMNS[now.kind] or COLUMNS[resource]
-  local sort = ui.sort or columns.sort or "a"
-  local rows, has = rows_of(now, sort, ui.opened)
+  local columns = COLUMNS[found.kind] or COLUMNS[resource]
+  local sort = ui.sort[resource] or columns.sort or "a"
+  local rows, has = rows_of(found.uses, sort, ui.opened)
   if #rows == 0 then
-    frame:print(3, y, dim("No program is using it right now."))
-    return
+    return instead(ui, y, "No program is using it right now.")
+  end
+  -- Not every system tells both things, and a narrow pane has room for one.
+  if ui.width < 46 and has.a and has.b then
+    has[sort == "b" and "a" or "b"] = nil
+  elseif sort ~= "sum" and not has[sort] then
+    sort = has.a and "a" or "b"
   end
 
-  -- Not every system tells both things.
   local cell, count = 13, 0
   for i = #columns, 1, -1 do
     local key = i == 1 and "a" or "b"
-    if columns[i] and has[key] then
+    if has[key] then
       local x = 3 + ui.width - cell * (count + 1)
       count = count + 1
       frame:print(x, y, (sort == key and plain or dim)(
@@ -449,54 +584,46 @@ local function programs(ui, y, now, resource)
     end
   end
   local first = 3 + ui.width - cell * count
-  local name_width = first - 5
+  local name_width = first - 4
 
-  -- Keep the selected row in view.
-  local at
-  ui.order = {}
-  for i, row in ipairs(rows) do
-    ui.order[i] = row.key
-    if row.key == ui.selected then at = i end
-  end
+  local at = settle(ui, rows)
   ui.top = math.max(1, math.min(ui.top or 1, #rows - room + 1))
-  if at and ui.follow then
+  if at and ui.follow then -- keep the cursor in view
     ui.top = math.max(at - room + 1, math.min(ui.top, at))
   end
 
-  local function size(row)
-    if sort == "sum" then return (row.a or 0) + (row.b or 0) end
-    return row[sort] or 0
-  end
-  local most = size(rows[1])
+  local _, _, color = tint(resource)
   for i = ui.top, math.min(#rows, ui.top + room - 1) do
     local row, line = rows[i], y + 1 + i - ui.top
-    if most > 0 and not row.member then
-      -- Short of full height, so that bars on neighboring lines don't touch.
-      local bar = reading.column(size(row) / most * 0.88, 1)[1]
-      frame:print(3, line, tint(resource)(bar))
+    local selected = i == at
+    local shade = selected and colors.track or nil
+    local normal = style{ bg = shade }
+    local quiet = style{ bg = shade, dim = true }
+    if selected then
+      ui.expands = row.count ~= nil
+      frame:print(2, line, normal((" "):rep(ui.width + 2)))
     end
-    local selected = row.key == ui.selected
-    local lead = row.member and "    " or "  "
+    local lead = row.member and "  " or ""
     local count = row.count and " ×" .. row.count or ""
     local width = name_width - #lead - rex.text.width(count)
     local name = rex.text.truncate(row.name, math.max(1, width))
-    local _, strong = tint(resource)
-    local look = selected and strong or row.member and dim or plain
-    frame:print(3 + #lead, line, look(name), dim(count))
+    local look = selected and style{ fg = color, bg = shade, bold = true }
+      or row.member and quiet or normal
+    frame:print(3 + #lead, line, look(name), quiet(count))
     local x = first
     for c, column in ipairs(columns) do
       local key = c == 1 and "a" or "b"
       if has[key] then
         local value = row[key]
-        local quiet = row.member or not value or value == 0
-          or c == 2 and sort ~= "b"
+        local less = row.member or not value or value == 0
+          or c == 2 and has.a and sort ~= "b"
         local text = value and column.text(value) or ""
-        frame:print(x, line, (quiet and dim or plain)(pad(text, cell)))
+        frame:print(x, line, (less and quiet or normal)(pad(text, cell)))
         x = x + cell
       end
     end
     ui.targets[#ui.targets + 1] = {
-      x = 2, y = line, width = ui.width + 1, key = row.key,
+      x = 2, y = line, width = ui.width + 2, row = row.id,
       action = row.count and { type = "toggle", name = row.name }
         or { type = "select" },
     }
@@ -508,127 +635,194 @@ local function programs(ui, y, now, resource)
   end
 end
 
--- One resource of one machine, and the programs that use it.
-local function details(ui, machine, resource)
-  local now = machine.now
-  tabs(ui, machine, now, resource)
-  if now.resource ~= resource then -- another machine's answer is on its way
-    local waiting = { resource = resource, uses = false }
-    now = setmetatable(waiting, { __index = now })
-  end
-  local y = summary(ui, 3, now, machine.history)
-  programs(ui, y, now, resource)
-  footer(ui, (ui.alone and "↑↓ program" or "↑↓ device   jk program")
-    .. "   ←→ resource   ↵ expand   esc back")
-end
+local LABEL = 18 -- columns for what a graph on the overview is about
 
--- One machine: its resources, then its busiest programs.
-local function overview(ui, machine, alone)
-  local frame, now = ui.frame, machine.now
-  local width = ui.width
-  top_line(ui, 3, 1, width, (alone and "" or "‹ ") .. machine.name, now)
-  if not alone then
-    ui.targets[#ui.targets + 1] = {
-      x = 3, y = 1, width = 24, action = { type = "back" },
-    }
+-- The history of all of a machine's resources, above each other so that what
+-- happened at the same time lines up. Shading shows how high each can go.
+local function overview(ui, y, machine)
+  local frame, all = ui.frame, M.tiles(machine)
+  local beside = ui.width >= 44
+  local room = frame.height - y - 1 -- the times and the keys go below
+  local each = math.floor(room / math.max(1, #all))
+  local lines = beside and 0 or 1
+  local gap = each >= lines + 3 and 1 or 0
+  local tall = math.max(1, math.min(8, each - lines - gap))
+  local x = beside and 3 + LABEL or 3
+  local width = 3 + ui.width - x - (beside and AXIS or 0)
+  local step, rows = lines + tall + gap, {}
+  for i, tile in ipairs(all) do
+    if y + i * step - gap < frame.height then rows[i] = tile end
   end
-  local height = math.max(1, math.min(6, math.floor((frame.height - 7) / 2)))
-  row_of(ui, 3, 3, width, height, machine)
-  local y = height + 8
-  local room = math.min(6, frame.height - y - 1)
-  if now.resource == "cpu" and now.uses then
-    local groups = reading.groups(now.uses, "a")
-    for i = 1, math.min(room, #groups) do
-      local group = groups[i]
-      local name = rex.text.truncate(group.name, math.max(1, width - 26))
-      frame:print(3, y + i - 1, name)
-      frame:print(3 + width - 24, y + i - 1, pad(percent(group.a), 12),
-        dim(pad(reading.bytes(group.b), 12)))
-      ui.targets[#ui.targets + 1] = {
-        x = 3, y = y + i - 1, width = width,
-        action = {
-          type = "open", machine = machine.id, resource = "cpu",
-          select = "group:" .. group.name,
-        },
-      }
+  local at = settle(ui, rows)
+  for i, tile in ipairs(rows) do
+    local _, strong, color = tint(tile.resource,
+      tile.resource ~= "network" and tile.value or nil)
+    if i == at then
+      highlight(frame, 3, y, tile.name, color)
+    else
+      frame:print(3, y, strong(tile.name))
     end
-  end
-  footer(ui, alone and "←→ resource   ↵ open"
-    or "↑↓ device   ←→ resource   ↵ open   esc back")
-end
-
--- Every machine on a line of its own, for when there isn't room for more.
-local function brief(ui, list)
-  local frame, columns, at = ui.frame, {}, {}
-  for _, machine in ipairs(list) do
-    for _, tile in ipairs(machine.now and tiles(machine) or {}) do
-      if not at[tile.id] then
-        columns[#columns + 1] = tile
-        at[tile.id] = 0
+    if beside and tall > 1 then
+      frame:print(3, y + 1, bold(tile.text))
+      if tile.note and tall > 2 then
+        frame:print(3, y + 2, dim(rex.text.truncate(tile.note, LABEL - 2)))
       end
+    else
+      frame:print(12, y, bold(tile.text))
     end
+    local top = tile.resource == "network" and ceiling(tile.past, width)
+    area(frame, x, y + lines, width, tall, tile.past, top or 100, color)
+    if beside then
+      frame:print(x + width + 2, y, dim(top and short_rate(top) or "100%"))
+    end
+    ui.targets[#ui.targets + 1] = {
+      x = 3, y = y, width = ui.width, height = lines + tall, row = tile.id,
+      action = { type = "open", machine = machine.id, tile = tile.id },
+    }
+    y = y + step
   end
-  local function place(tile)
-    for i, resource in ipairs(M.RESOURCES) do
-      if tile.resource == resource then return i end
+  frame:print(x, y - gap, dim(ago((width - 1) * settings.interval)))
+  right(frame, x, width, y - gap, dim, "now")
+end
+
+-- One page of a machine: all of it, or a resource and the programs behind it.
+local function details(ui, list, machine, page)
+  local y = header(ui, list, machine, page)
+  if not machine.now then
+    local why = machine.problem or "Waiting for a reading…"
+    ui.frame:print(3, y, dim(rex.text.truncate(why, ui.width)))
+  elseif page == "overview" then
+    overview(ui, y, machine)
+  else
+    programs(ui, summary(ui, y, machine, page), machine.details[page], page)
+  end
+  local keys = {}
+  local function key(when, text) if when then keys[#keys + 1] = text end end
+  if ui.focus == "machines" then
+    key(true, "←→ device")
+    key(true, "↓ pages")
+    key(true, "↵ back")
+  elseif ui.focus == "rows" then
+    key(true, "↑↓ move")
+    key(page == "overview" or ui.expands, "↵ open")
+    key(not ui.alone, "⌫ back")
+    key(true, "←→ page")
+  else
+    key(true, "←→ page")
+    key(#ui.order > 0, page == "overview" and "↓ graphs" or "↓ programs")
+    key(not ui.alone, "↵ back")
+    key(not ui.alone, "↑ devices")
+  end
+  footer(ui, keys)
+end
+
+-- A machine's tile in a line: a small bar and its value.
+local function small(ui, x, y, machine, tile, at)
+  local value = tile.resource ~= "network" and tile.level
+  local _, _, color = tint(tile.resource, value and 100 * value)
+  gauge(ui.frame, x, y, 1, tile.level, color)
+  if at == tile.id then
+    highlight(ui.frame, x + 2, y, tile.text, color)
+  else
+    ui.frame:print(x + 2, y, tile.text)
+  end
+  ui.targets[#ui.targets + 1] = {
+    x = x - 1, y = y, width = 10,
+    action = { type = "open", machine = machine.id, tile = tile.id },
+  }
+end
+
+local function place(tile)
+  for i, resource in ipairs(M.RESOURCES) do
+    if tile.resource == resource then return i end
+  end
+end
+
+local COLUMN = 10 -- columns for each tile in the table
+
+-- Every machine as text, for when there is no room for cards: a line each, or
+-- when that is too wide, a few. Shows the part of the list with the cursor.
+local function brief(ui, list)
+  local frame, columns, seen = ui.frame, {}, {}
+  for _, machine in ipairs(list) do
+    for _, tile in ipairs(M.tiles(machine)) do
+      if not seen[tile.id] then columns[#columns + 1] = tile end
+      seen[tile.id] = true
     end
   end
   table.sort(columns, function(a, b)
     if place(a) ~= place(b) then return place(a) < place(b) end
     return a.id < b.id
   end)
-  local names = math.max(10, math.min(20, frame.width - 10 * #columns - 4))
-  for i, tile in ipairs(columns) do
-    at[tile.id] = 3 + names + (i - 1) * 10
-    if at[tile.id] + 9 <= frame.width then
-      frame:print(at[tile.id], 1, dim(tile.name))
+  local names = math.min(20, frame.width - COLUMN * #columns - 3)
+  local wide = names >= COLUMN
+  local across = math.max(1, math.floor((frame.width - 2) / (COLUMN + 9)))
+  local each = wide and 1 or 1 + math.ceil(#columns / across)
+  local head = wide and frame.height > 1 and 1 or 0
+  local count = math.max(1, math.floor((frame.height - head) / each))
+  local at = cursor.place(list, ui.machine) or 1
+  local first = math.floor((at - 1) / count) * count
+  if head == 1 then
+    if #list > count then
+      frame:print(3, 1, dim(("%d of %d"):format(at, #list)))
+    end
+    for i, tile in ipairs(columns) do
+      frame:print(3 + names + (i - 1) * COLUMN, 1, dim(tile.name))
     end
   end
 
-  for i, machine in ipairs(list) do
-    local y = i + 1
-    if y > frame.height then break end
-    -- Coming back from a machine, one of its resources is still selected.
-    if (ui.selected or ""):match("^(.*)/") == machine.id then
-      ui.selected = machine.id
-    end
-    local look = ui.selected == machine.id and bold or plain
-    frame:print(3, y, look(rex.text.truncate(machine.name, names - 1)))
-    if machine.now then
-      for _, tile in ipairs(tiles(machine)) do
-        local x = at[tile.id]
-        if x + 9 <= frame.width then
-          local value = (tile.value or 0) / 100
-          local bar = tile.value and reading.column(value * 0.88, 1)[1]
-          frame:print(x, y, tint(tile.resource, tile.value)(bar or ""),
-            bar and " " or "", tile.text)
-        end
-      end
-      ui.targets[#ui.targets + 1] = {
-        x = 2, y = y, width = frame.width - 2, key = machine.id,
-        action = { type = "open", machine = machine.id },
-      }
+  for i = 1, math.min(count, #list - first) do
+    local machine = list[first + i]
+    local y = head + 1 + (i - 1) * each
+    local current = machine.id == ui.machine
+    local room = wide and names - 1 or frame.width - 3
+    local name = rex.text.truncate(machine.name, math.max(1, room))
+    local tiles, chosen_id = M.tiles(machine), chosen(ui, machine)
+    if chosen_id == "overview" then
+      highlight(frame, 3, y, name)
     else
+      frame:print(3, y, (current and bold or plain)(name))
+    end
+    ui.targets[#ui.targets + 1] = {
+      x = 2, y = y, width = math.max(1, room),
+      action = { type = "open", machine = machine.id, tile = "overview" },
+    }
+    if not machine.now then
       local why = machine.problem or "Waiting for a reading…"
-      why = rex.text.truncate(why, math.max(0, frame.width - names - 3))
-      frame:print(3 + names, y, dim(why))
+      local x = wide and 3 + names or 3
+      why = rex.text.truncate(why, math.max(0, frame.width - x))
+      frame:print(x, wide and y or y + 1, dim(why))
+    end
+    for t, tile in ipairs(tiles) do
+      if wide then
+        local column = cursor.place(columns, tile.id)
+        small(ui, 3 + names + (column - 1) * COLUMN, y, machine, tile,
+          chosen_id)
+      else
+        local x = 3 + (t - 1) % across * (COLUMN + 9)
+        local line = y + 1 + math.floor((t - 1) / across)
+        frame:print(x, line, dim(tile.name))
+        small(ui, x + 8, line, machine, tile, chosen_id)
+      end
     end
   end
 end
 
 -- An outline with the machine's name and how long it has been up in its top
--- edge. The one with the selection stands out.
+-- edge. The one with the cursor stands out.
 local function outline(ui, x, y, width, height, machine)
-  local frame, now = ui.frame, machine.now
-  local chosen = (ui.selected or ""):match("^(.*)/") == machine.id
-  local edge = chosen and plain or dim
-  local note = ui.paused and "paused"
-    or now and now.uptime and "up " .. reading.duration(now.uptime) or ""
+  local frame, current = ui.frame, ui.machine == machine.id
+  local edge = current and plain or dim
+  local note, look = status(ui, machine)
   if note ~= "" then note = " " .. note .. " " end
-  local name = rex.text.truncate(machine.name, math.max(1, width - 20))
+  if width - 7 < rex.text.width(machine.name .. note) then note = "" end
+  local name = rex.text.truncate(machine.name, math.max(1, width - 7))
   local line = width - rex.text.width(name) - rex.text.width(note) - 6
-  frame:print(x, y, edge("╭─ "), bold(name), edge(" " .. ("─"):rep(line)),
-    (ui.paused and warm or dim)(note), edge("─╮"))
+  local shade = chosen(ui, machine) == "overview" and colors.track or nil
+  frame:print(x, y, edge("╭─"),
+    style{ bold = current, bg = shade }(" " .. name .. " "),
+    edge(("─"):rep(line)),
+    look(note), edge("─╮"))
   for i = 1, height - 2 do
     frame:print(x, y + i, edge("│"))
     frame:print(x + width - 1, y + i, edge("│"))
@@ -636,59 +830,58 @@ local function outline(ui, x, y, width, height, machine)
   frame:print(x, y + height - 1, edge("╰" .. ("─"):rep(width - 2) .. "╯"))
 end
 
-local FRAME = 6 -- lines in a card besides its bars
-
--- Every machine as a card, in as many columns as fit.
+-- Every machine as a card. Those that can't be read get a line below.
 local function machines(ui, list)
-  local frame = ui.frame
-  local columns = math.max(1, math.min(#list, math.floor(frame.width / 64)))
-  local rows = math.ceil(#list / columns)
-  local width = math.floor((frame.width - 1 - columns) / columns)
-  local height = math.floor((frame.height - 1) / rows) - FRAME
-  height = math.min(6, height)
-  ui.columns = columns
-  if height < 2 or width < 30 then return brief(ui, list) end
-  for i, machine in ipairs(list) do
-    local x = 2 + (i - 1) % columns * (width + 1)
-    local y = 1 + math.floor((i - 1) / columns) * (height + FRAME)
-    outline(ui, x, y, width, height + FRAME, machine)
+  local frame, cards, broken, most = ui.frame, {}, {}, 1
+  for _, machine in ipairs(list) do
+    local kind = machine.problem and not machine.now and broken or cards
+    kind[#kind + 1] = machine
+    most = math.max(most, #M.tiles(machine))
+  end
+  local below = #broken > 0 and #broken + 1 or 0
+  local plan = layout.cards(#cards, most, frame.width,
+    frame.height - below - 1)
+  ui.columns = plan and plan.columns or 1
+  if not plan then return brief(ui, list) end
+  local y = 1
+  for i, machine in ipairs(cards) do
+    local x = 2 + (i - 1) % plan.columns * (plan.width + 1)
+    y = 1 + math.floor((i - 1) / plan.columns) * plan.height
+    outline(ui, x, y, plan.width, plan.height, machine)
     if machine.now then
+      grid(ui, x + 3, y + 1 + plan.pad, plan.width - 6, plan, machine)
+      -- After its tiles, which are on top.
       ui.targets[#ui.targets + 1] = {
-        x = x, y = y, width = width,
-        action = { type = "open", machine = machine.id },
+        x = x, y = y, width = plan.width, height = plan.height,
+        action = { type = "open", machine = machine.id, tile = "overview" },
       }
-      row_of(ui, x + 3, y + 2, width - 6, height, machine)
     else
-      local why = machine.problem or "Waiting for a reading…"
-      frame:print(x + 3, y + 2, dim(rex.text.truncate(why, width - 6)))
+      frame:print(x + 3, y + 1, dim(
+        rex.text.truncate("Waiting for a reading…", plan.width - 6)))
     end
   end
-  footer(ui, "↑↓ device   ←→ resource   ↵ open")
+  y = y + plan.height
+  for i, machine in ipairs(broken) do
+    local text = machine.name .. "   " .. machine.problem
+    frame:print(3, y + i, dim(rex.text.truncate(text, frame.width - 4)))
+  end
+  footer(ui, { "↑↓ device", "←→ resource", "↵ open" })
 end
 
--- Draws the screen that ui.machine and ui.resource name. ui holds frame,
--- selected, top, sort, opened and paused, and gets targets and order. list
--- has every machine, as { id, name, now, history, problem }.
+-- Draws the screen: every machine, or with ui.open, the page of the tile that
+-- ui.machine and ui.tile name. ui also holds frame, focus, row, at, top,
+-- follow, sort, opened and paused, and gets targets, order and columns. list
+-- has every machine, as { id, name, now, details, history, problem }.
 function M.draw(ui, list)
-  ui.targets, ui.order, ui.alone = {}, nil, #list == 1
+  ui.targets, ui.order, ui.columns, ui.alone = {}, {}, 1, #list == 1
+  ui.expands = false
   -- Wider than this, a name and its numbers are too far apart to read.
   ui.width = math.min(96, ui.frame.width - 4)
-  local shown = #list == 1 and list[1] or nil
-  for _, machine in ipairs(list) do
-    if machine.id == ui.machine and machine.now then shown = machine end
-  end
-  if shown and ui.resource then
-    details(ui, shown, ui.resource)
-  elseif shown then
-    overview(ui, shown, #list == 1)
+  if ui.open or ui.alone then
+    local machine = list[cursor.place(list, ui.machine) or 1]
+    details(ui, list, machine, M.page(machine, ui.tile))
   else
     machines(ui, list)
-  end
-  if not ui.order then
-    ui.order = {}
-    for _, target in ipairs(ui.targets) do
-      if target.key then ui.order[#ui.order + 1] = target.key end
-    end
   end
 end
 

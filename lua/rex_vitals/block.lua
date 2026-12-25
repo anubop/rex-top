@@ -1,14 +1,16 @@
--- Declares the block types. "monitor" is the one to open. "probe" is what a
--- monitor starts on its other machines, and has nothing to show.
+-- Declares the block types. "monitor" is the one to open. The others have
+-- nothing to show: others.lua says what they are for.
+local cursor = require("rex_vitals.cursor")
 local machine = require("rex_vitals.machine")
 local others = require("rex_vitals.others")
 local reading = require("rex_vitals.reading")
 local view = require("rex_vitals.view")
 
 local HERE = "here" -- the ID of the machine that runs the block
--- Seconds until a probe that nobody reads closes itself. A monitor that closes
--- has no session left to close its probes with, so this is what ends them.
+-- Seconds until a probe that nobody reads closes itself, for when the block
+-- that used it is gone without a word.
 local UNREAD = math.max(30, 3 * rex.settings.interval)
+local STALE = 60 -- seconds for which a page may show what it had last time
 
 local read = {
   description = "Return this machine's newest reading as JSON. Pass a"
@@ -43,85 +45,167 @@ rex.block_type{
         return read.run(self, args)
       end,
     },
+    stop = {
+      description = "Close this probe.",
+      run = function(self)
+        self:after(0, function() self:close() end)
+      end,
+    },
   },
   draw = function(_, frame)
     view.message(frame, "Vitals Probe", "A Vitals block uses this.")
   end,
 }
 
--- The resource on screen for a machine, or nil.
-local function resource_of(self, id)
-  local ui = self.ui
-  return (ui.machine or HERE) == id and ui.resource or nil
-end
+rex.block_type{
+  name = "anubop.vitals.link",
+  title = "Vitals Link",
+  description = "Asks another machine for a Vitals block on this one.",
+  create = others.linked,
+  close = others.unlinked,
+  draw = function(_, frame)
+    view.message(frame, "Vitals Link", "A Vitals block uses this.")
+  end,
+}
 
-local function show_mine(self)
-  local mine = self.mine
-  local now = machine.read(resource_of(self, HERE))
-  mine.now = now.ready and now or nil
-  mine.name = now.host or "This machine"
-end
-
-local function update(self)
-  if machine.latest and machine.latest ~= self.seen then
-    self.seen = machine.latest
-    reading.remember(self.mine.history, machine.latest)
-  end
-  if self.ui.paused then return end
-  show_mine(self)
-  self:redraw()
-end
-
--- Asks the other machines. Keys wait while it does, so a machine that doesn't
--- answer is left alone for a while.
-local function ask_others(self)
-  if self.ui.paused or not machine.latest then return end
-  local ui = self.ui
-  others.refresh(self, machine.latest, ui.machine, ui.resource)
-  for _, other in ipairs(self.machines) do
-    other.history = other.history or reading.history()
-    if other.now then reading.remember(other.history, other.now) end
-  end
-  self:redraw()
-end
-
+-- Every machine, this one first.
 local function list(self)
   local all = { self.mine }
-  for _, other in ipairs(self.machines) do
+  for _, other in ipairs(self.others.machines) do
     if not other.duplicate then
-      other.name = other.label
+      other.details = other.details or {}
+      other.history = other.history or reading.history()
       all[#all + 1] = other
     end
   end
   return all
 end
 
--- Shows a screen: a machine's resource, a machine, or with neither, all.
-local function go(self, id, resource, selected)
-  local ui = self.ui
-  ui.machine, ui.resource = id, resource
-  ui.selected, ui.follow, ui.top, ui.sort = selected, true, 1, nil
-  self.state.machine, self.state.resource = id, resource
-  if ui.paused then return end
-  show_mine(self)
-  if id and id ~= HERE then self:after(0, ask_others) end
+-- The machine with the cursor, and whether it is the only one. A block that
+-- was restored may have to wait for that machine to turn up.
+local function current(self)
+  local all = list(self)
+  return all[cursor.place(all, self.ui.machine) or 1], #all == 1
 end
 
-local function back(self)
-  local ui = self.ui
-  if ui.resource then
-    go(self, ui.machine, nil, (ui.machine or HERE) .. "/" .. ui.resource)
-  elseif ui.machine then
-    go(self, nil, nil, ui.machine .. "/cpu")
+-- The page on screen, or nil on the main one. The only machine is always on a
+-- page of its own.
+local function page(self)
+  local one, alone = current(self)
+  return (self.ui.open or alone) and view.page(one, self.ui.tile) or nil
+end
+
+-- The resource whose programs are on screen for a machine, or nil.
+local function wanted(self, one)
+  local open = page(self)
+  if open == "overview" or current(self) ~= one then return nil end
+  return open
+end
+
+-- Keeps a reading. A paused block only takes what its page still lacks.
+local function keep(self, one, now)
+  local paused, details = self.ui.paused, one.details
+  if (now.uses or now.problem) and not (paused and details[now.resource]) then
+    details[now.resource] = {
+      uses = now.uses, kind = now.kind, volumes = now.volumes,
+      problem = now.problem, at = rex.time.monotonic(),
+    }
   end
+  if not paused or not one.now then one.now = now end
+end
+
+local function update(self)
+  local ui, mine, newest = self.ui, self.mine, machine.latest
+  if newest and newest ~= self.newest and not ui.paused then
+    reading.remember(mine.history, newest)
+  end
+  local first = not self.newest
+  self.newest = newest or self.newest
+  local now = machine.read(wanted(self, mine))
+  mine.problem = now.problem and not now.ready and now.problem or nil
+  if now.ready then
+    mine.name = now.host or mine.name
+    keep(self, mine, now)
+  elseif not ui.paused then
+    mine.now = nil
+  end
+  if first and (newest or mine.problem) then self.others:tick() end
+  self:redraw()
+end
+
+-- An answer from another machine. Keys ask for more of them than the timer
+-- does, and the graphs need one for each interval.
+local function answered(self, other, now)
+  local at = rex.time.monotonic()
+  local due = (other.remembered or -math.huge) + rex.settings.interval * 0.75
+  if at >= due and not self.ui.paused then
+    other.remembered = at
+    reading.remember(other.history, now)
+  end
+  keep(self, other, now)
+end
+
+-- CPU and memory have the same programs, with the columns the other way.
+local TWINS = { cpu = "memory", memory = "cpu" }
+
+local function turned(found)
+  local uses = {}
+  for i, use in ipairs(found.uses) do
+    uses[i] = { pid = use.pid, name = use.name, a = use.b, b = use.a }
+  end
+  return { uses = uses, at = found.at }
+end
+
+-- Call this after the cursor moved or a page opened. What the page had last
+-- time shows until something newer arrives, unless that was a while ago.
+local function moved(self)
+  local ui, state = self.ui, self.state
+  ui.row, ui.at, ui.top, ui.follow, ui.order = nil, nil, 1, true, {}
+  if ui.focus == "rows" then ui.focus = "pages" end
+  state.machine, state.tile, state.open = ui.machine, ui.tile, ui.open
+  local one = current(self)
+  local resource = wanted(self, one)
+  if resource then
+    local at = rex.time.monotonic()
+    for name, found in pairs(one.details) do
+      if at - found.at > STALE then one.details[name] = nil end
+    end
+    local twin = one.details[TWINS[resource]]
+    if twin and twin.uses and not one.details[resource] then
+      one.details[resource] = turned(twin)
+    end
+    if one == self.mine then
+      local now = machine.read(resource)
+      if now.ready then keep(self, one, now) end
+    else
+      self.others:ask(one)
+    end
+  end
+  self:redraw()
+end
+
+local function open(self, one, tile)
+  local ui = self.ui
+  if ui.machine ~= one then ui.opened = {} end
+  ui.machine, ui.tile, ui.open, ui.focus = one, tile, true, "pages"
+  moved(self)
+end
+
+-- The main page is the only one to go back to, from everywhere. For the only
+-- machine, that is its overview.
+local function back(self)
+  local ui, _, alone = self.ui, current(self)
+  if alone then ui.tile = "overview" elseif not ui.open then return end
+  ui.open, ui.focus = false, "pages"
+  moved(self)
 end
 
 local ACTIONS = {
-  open = function(self, action)
-    go(self, action.machine, action.resource, action.select)
-  end,
   back = back,
-  sort = function(self, action) self.ui.sort = action.key end,
+  open = function(self, action) open(self, action.machine, action.tile) end,
+  sort = function(self, action)
+    self.ui.sort[page(self)] = action.key
+  end,
   toggle = function(self, action)
     local opened = self.ui.opened
     opened[action.name] = not opened[action.name] or nil
@@ -130,98 +214,121 @@ local ACTIONS = {
 }
 
 local function act(self, target)
-  if target.key then self.ui.selected = target.key end
+  if target.row then self.ui.row, self.ui.focus = target.row, "rows" end
   ACTIONS[target.action.type](self, target.action)
   self:redraw()
 end
 
-local function move(step)
+-- The machines that can be read, and where the cursor is among them.
+local function readable(self)
+  local out = {}
+  for _, one in ipairs(list(self)) do
+    if one.now then out[#out + 1] = one end
+  end
+  return out, cursor.place(out, current(self).id)
+end
+
+-- On a page, the arrow keys move through what is on screen from top to bottom:
+-- the machines, the pages, and the rows of the page. ui.focus says which of
+-- those they are in, and ui.row which row. Up from the top leads back to the
+-- main page.
+local function through_page(self, step)
+  local ui, one, alone = self.ui, current(self)
+  if ui.focus == "rows" then
+    -- The view settles on a row, as there may not be that many.
+    local at = (cursor.place(ui.order, ui.row) or ui.at or 1) + step
+    local row = ui.order[at]
+    ui.row, ui.at, ui.follow = row and row.id, at, true
+    if at < 1 then ui.focus, ui.top = "pages", 1 end
+  elseif ui.focus == "machines" then
+    if step < 0 then return back(self) end
+    ui.focus = "pages"
+  elseif step > 0 and one.now then
+    ui.focus, ui.row, ui.at, ui.follow = "rows", nil, 1, true
+  elseif step < 0 and not alone then
+    ui.focus = "machines"
+  end
+  self:redraw()
+end
+
+local function vertical(step)
   return function(self)
-    local ui = self.ui
-    local order = ui.order or {}
-    if #order == 0 then return end
-    local at = step > 0 and 0 or #order + 1
-    for i, key in ipairs(order) do
-      if key == ui.selected then at = i end
-    end
-    ui.selected = order[math.max(1, math.min(#order, at + step))]
-    ui.follow = true
-    self:redraw()
+    if page(self) then return through_page(self, step) end
+    local ui, all, at = self.ui, readable(self)
+    if #all == 0 then return end
+    ui.machine = all[cursor.vertical(#all, at, step, ui.columns or 1)].id
+    moved(self)
   end
 end
 
-local function has(other, resource)
-  return resource ~= "gpu" or #(other.now.gpus or {}) > 0
+-- The main page is to the left of the first machine.
+local function next_machine(self, step)
+  local all = list(self)
+  local at = cursor.place(all, current(self).id) + step
+  if at < 1 then return back(self) end
+  self.ui.machine, self.ui.opened = all[math.min(#all, at)].id, {}
+  moved(self)
 end
 
--- Goes to another machine and stays on the same resource. With only one
--- machine, it moves through what is on screen instead.
-local function switch(step)
+local function horizontal(step)
   return function(self)
-    local ui, ready, at = self.ui, {}, nil
-    local id, resource = (ui.selected or ""):match("^(.*)/(.*)$")
-    if ui.machine or ui.resource then id = ui.machine or HERE end
-    for _, other in ipairs(list(self)) do
-      if other.now then
-        ready[#ready + 1] = other
-        if other.id == id then at = #ready end
-      end
+    local ui, open = self.ui, page(self)
+    if open and ui.focus == "machines" then return next_machine(self, step) end
+    if open then
+      ui.tile = cursor.turn(view.pages(current(self)), open, step)
+      return moved(self)
     end
-    -- The table of machines has a line for each, so there moving is the same.
-    if #ready < 2 or not at then return move(step)(self) end
-    -- Side by side, the machine above or below is a whole row away.
-    local side = not ui.machine and not ui.resource and ui.columns or 1
-    local other = ready[at + step * side]
-    if not other then return end
-    if ui.resource then
-      go(self, other.id, has(other, ui.resource) and ui.resource or "cpu")
-    else
-      if not has(other, (resource or ""):match("^gpu") or "") then
-        resource = "cpu"
-      end
-      local selected = other.id .. "/" .. (resource or "cpu")
-      if ui.machine then
-        go(self, other.id, nil, selected)
-      else
-        ui.selected = selected
-      end
+    local all, at = readable(self)
+    if not at then return end
+    local sizes, stops = {}, {}
+    for i, one in ipairs(all) do
+      stops[i] = view.stops(one)
+      sizes[i] = #stops[i]
     end
-    self:redraw()
+    local tile = cursor.tile(stops[at], ui.tile)
+    at, tile = cursor.horizontal(sizes, at, tile, step, ui.columns or 1)
+    ui.machine, ui.tile = all[at].id, stops[at][tile].id
+    moved(self)
   end
 end
 
+-- Opens what the cursor is on. Above the rows of a page there is nothing to
+-- open, so there it closes the page.
 local function enter(self)
-  for _, target in ipairs(self.ui.targets or {}) do
-    if target.key and target.key == self.ui.selected then
-      return act(self, target)
-    end
-  end
-end
-
-local function turn(step)
-  return function(self)
-    local ui = self.ui
-    if not ui.resource then return move(step)(self) end
-    local shown, at = {}, 1
-    for _, target in ipairs(ui.targets) do
-      if target.y == 1 and target.action.type == "open" then
-        shown[#shown + 1] = target
-        if target.action.resource == ui.resource then at = #shown end
-      end
-    end
-    if #shown > 0 then act(self, shown[(at + step - 1) % #shown + 1]) end
+  local ui = self.ui
+  if not page(self) then return open(self, current(self).id, ui.tile) end
+  if ui.focus ~= "rows" then return back(self) end
+  for _, target in ipairs(ui.targets or {}) do
+    if target.row and target.row == ui.row then return act(self, target) end
   end
 end
 
 local function sort(self)
-  self.ui.sort = self.ui.sort == "b" and "a" or "b"
+  local ui, one = self.ui, current(self)
+  local resource = wanted(self, one)
+  if not resource then return end
+  local found = one.details[resource]
+  local sorts = view.sorts(resource, found and found.kind)
+  ui.sort[resource] = cursor.turn(sorts, ui.sort[resource] or sorts[1], 1)
   self:redraw()
 end
 
 local function pause(self)
   self.ui.paused = not self.ui.paused
-  if not self.ui.paused then update(self) end
+  if not self.ui.paused then
+    update(self)
+    self.others:tick()
+  end
   self:redraw()
+end
+
+local function under(ui, event)
+  for _, target in ipairs(ui.targets or {}) do
+    if event.y >= target.y and event.y < target.y + (target.height or 1)
+        and event.x >= target.x and event.x < target.x + target.width then
+      return target
+    end
+  end
 end
 
 rex.block_type{
@@ -231,24 +338,44 @@ rex.block_type{
     .. " their CPU, memory, GPU, disk and network.",
 
   create = function(self)
+    local state = self.state
     self.ui = {
-      opened = {}, machine = self.state.machine,
-      resource = self.state.resource,
+      machine = state.machine or HERE, tile = state.tile or "overview",
+      open = state.open or false, focus = "pages", order = {}, opened = {},
+      sort = {},
     }
-    self.machines = {}
-    self.mine = { id = HERE, history = reading.history() }
-    others.close(self) -- what a crash left
+    self.mine = {
+      id = HERE, name = "This machine", details = {},
+      history = reading.history(),
+    }
+    self.others = others.watch{
+      block = self,
+      mine = function() return self.mine.now end,
+      wanted = function(other) return wanted(self, other) end,
+      answered = function(other, now) answered(self, other, now) end,
+      changed = function() self:redraw() end,
+    }
     machine.join(self.id, function() update(self) end)
-    self:every(rex.settings.interval, ask_others)
+    self:every(rex.settings.interval, function()
+      local ready = self.newest or self.mine.problem
+      if ready and not self.ui.paused then self.others:tick() end
+    end)
   end,
 
-  close = function(self) machine.leave(self.id) end,
+  close = function(self)
+    machine.leave(self.id)
+    self.others:stop()
+  end,
 
   keys = {
-    up = switch(-1), down = switch(1), k = move(-1), j = move(1),
-    left = turn(-1), right = turn(1), h = turn(-1), l = turn(1),
-    enter = enter, escape = back, backspace = back,
-    s = sort, space = pause, r = function() machine.retry() end,
+    up = vertical(-1), down = vertical(1),
+    left = horizontal(-1), right = horizontal(1),
+    k = vertical(-1), j = vertical(1), h = horizontal(-1), l = horizontal(1),
+    enter = enter, escape = back, backspace = back, s = sort, space = pause,
+    r = function(self)
+      machine.retry()
+      self.others:retry()
+    end,
   },
 
   on = {
@@ -260,14 +387,8 @@ rex.block_type{
         ui.follow = false
         self:redraw()
       elseif event.kind == "press" and event.button == "left" then
-        for _, target in ipairs(ui.targets or {}) do
-          if event.y >= target.y
-              and event.y < target.y + (target.height or 1)
-              and event.x >= target.x
-              and event.x < target.x + target.width then
-            return act(self, target)
-          end
-        end
+        local target = under(ui, event)
+        if target then act(self, target) end
       end
     end,
   },
@@ -278,10 +399,10 @@ rex.block_type{
       description = "Return the newest reading of every machine as JSON.",
       run = function(self)
         local all = rex.json.array{ machine.read() }
-        for _, other in ipairs(self.machines) do
+        for _, other in ipairs(self.others.machines) do
           if not other.duplicate then
             all[#all + 1] = other.now or {
-              ready = false, host = other.label, problem = other.problem,
+              ready = false, host = other.name, problem = other.problem,
             }
           end
         end
@@ -295,15 +416,17 @@ rex.block_type{
   },
 
   draw = function(self, frame)
-    if machine.problem then
-      view.message(frame, "No readings. Press r to try again.",
-        machine.problem, true)
-    elseif not self.mine.now then
-      view.message(frame, "Vitals", "Taking the first reading…")
-    else
+    local all, some = list(self), false
+    for _, one in ipairs(all) do some = some or one.now ~= nil end
+    if some and self.others.listed then
       self.ui.frame = frame
-      view.draw(self.ui, list(self))
+      view.draw(self.ui, all)
       self.ui.frame = nil
+    elseif self.mine.problem then
+      view.message(frame, "No readings. Press r to try again.",
+        self.mine.problem, true)
+    else
+      view.message(frame, "Vitals", "Taking the first reading…")
     end
   end,
 }

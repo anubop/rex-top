@@ -6,7 +6,7 @@ local samplers = require("rex_vitals.samplers")
 local settings = rex.settings
 local HEALTHY = 30 -- a command that ends sooner than this has failed
 local TRIES = 3    -- failures before giving up on one that never worked
-local WANTED = 10  -- seconds that details stay fresh after someone asks
+local WANTED = 20  -- seconds to keep reading details after someone asks
 local MOST = 300   -- programs sent to another machine
 
 local M = {
@@ -124,7 +124,8 @@ end
 
 -- Rex stops a command when the callback that started it returns, so this one
 -- stays for as long as a block is open.
-local function tend_all()
+local tend_all
+function tend_all()
   if tending then return end
   tending = true
   rex.after(0, function()
@@ -151,6 +152,8 @@ local function tend_all()
     end
     for name in pairs(commands) do drop(name) end
     cards, wanted, M.latest, tending = {}, {}, nil, false
+    -- A block can have opened while the commands were ending.
+    if system and next(users) then tend_all() end
   end)
 end
 
@@ -173,6 +176,22 @@ function M.retry()
   tend_all()
 end
 
+-- The programs that matter most by either column, for a list that is too long.
+local function busiest(uses)
+  if #uses <= MOST then return uses end
+  local a, b = 1, 1
+  for _, use in ipairs(uses) do
+    a, b = math.max(a, use.a or 0), math.max(b, use.b or 0)
+  end
+  local function weight(use) return (use.a or 0) / a + (use.b or 0) / b end
+  table.sort(uses, function(x, y) return weight(x) > weight(y) end)
+  local out = {}
+  for i = 1, MOST do out[i] = uses[i] end
+  return out
+end
+
+local DETAILS = { gpu = true, disk = true, network = true }
+
 -- The newest reading. With a resource ("cpu", "memory", "gpu", "disk" or
 -- "network"), it has the programs behind that resource in `uses`. Those are
 -- nil until the first ones arrive.
@@ -182,11 +201,11 @@ function M.read(resource)
   local out = {
     ready = true, host = now.host, cores = now.cores, uptime = now.uptime,
     cpu = now.cpu, memory = now.memory, disk = now.disk, rates = now.rates,
-    gpus = rex.json.array(now.gpus), resource = resource or "cpu",
+    gpus = rex.json.array(now.gpus), resource = resource,
   }
-  if out.resource == "cpu" or out.resource == "memory" then
-    out.uses = reading.uses(now, out.resource)
-  else
+  if resource == "cpu" or resource == "memory" then
+    out.uses = reading.uses(now, resource)
+  elseif DETAILS[resource] then
     wanted[resource] = rex.time.monotonic() + WANTED + settings.interval
     local found = details[resource] or {}
     out.kind, out.problem = found.kind, found.problem
@@ -201,16 +220,7 @@ function M.read(resource)
       use.name = names[use.pid] or use.name
     end
   end
-  if out.uses then
-    table.sort(out.uses, function(x, y)
-      local a = (x.a or 0) + (x.b or 0)
-      local b = (y.a or 0) + (y.b or 0)
-      return a > b
-    end)
-    local most = rex.json.array{}
-    for i = 1, math.min(MOST, #out.uses) do most[i] = out.uses[i] end
-    out.uses = most
-  end
+  if out.uses then out.uses = rex.json.array(busiest(out.uses)) end
   return out
 end
 

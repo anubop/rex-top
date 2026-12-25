@@ -90,7 +90,7 @@ BEGIN {
     split("", last); for (pid in now) last[pid] = now[pid]
     last_total = total; last_idle = idle
     print "end"; fflush()
-    if (system("sleep " every)) exit
+    if (system("sleep " (started++ ? every : 1))) exit
   }
 }'
 ]==]
@@ -145,6 +145,7 @@ gpu() {
     END { for (pid in spent) printf "use\tgpu_time\t%s\t%.0f\t%.0f\t%s\n",
       pid, spent[pid], held[pid], name[pid] }'
 }
+"$2"; echo end; sleep 1
 while "$2"; echo end; do sleep "$1" || exit; done
 ]==]
 
