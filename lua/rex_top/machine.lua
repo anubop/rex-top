@@ -1,7 +1,7 @@
 -- This machine's readings. The commands behind them run once for all open
 -- blocks, and only while something needs them.
-local reading = require("rex_vitals.reading")
-local samplers = require("rex_vitals.samplers")
+local reading = require("rex_top.reading")
+local samplers = require("rex_top.samplers")
 
 local settings = rex.settings
 local HEALTHY = 30 -- a command that ends sooner than this has failed

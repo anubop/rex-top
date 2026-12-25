@@ -1,6 +1,6 @@
 -- Readings from the server's other hosts. For each host there are two hidden
 -- blocks: the probe runs there and reads it, and the link runs here and asks
--- the probe. This needs Vitals on that host too.
+-- the probe. This needs rex-top on that host too.
 --
 -- Rex runs the callbacks of one block one at a time, but those of different
 -- blocks side by side. Waiting in a link keeps a slow host from holding up the
@@ -8,7 +8,7 @@
 local M = {}
 M.__index = M
 
-local CREATOR = "anubop.vitals"
+local CREATOR = "anubop.top"
 local LISTED = 10   -- seconds between looks at the list of hosts
 local RETRY = 10    -- seconds before asking a host again after it failed
 local SOON = 0.25   -- seconds before asking again for what isn't ready yet
@@ -20,7 +20,7 @@ local owned = {} -- those that a machine below uses
 local function reason(err)
   err = tostring(err)
   if err:find("flavor") or err:find("creator") or err:find("not_found") then
-    return "Vitals isn't installed there"
+    return "rex-top isn't installed there"
   end
   return (err:match("[^\r\n]+"))
 end
@@ -71,7 +71,7 @@ end
 local function connect(machine)
   if machine.link and links[machine.link.id] then return end
   local made, err = rex.session.new_block{
-    flavor = CREATOR .. ".link", label = "vitals link",
+    flavor = CREATOR .. ".link", label = "rex-top link",
   }
   machine.link = made and links[made.block_id]
   machine.asking, machine.probe = false, nil
@@ -107,7 +107,7 @@ local function read(machine, resource)
     machine.probe = nil
   end
   local made, err = rex.session.new_block{
-    flavor = CREATOR .. ".probe", host = machine.id, label = "vitals probe",
+    flavor = CREATOR .. ".probe", host = machine.id, label = "rex-top probe",
   }
   if not made then return nil, err end
   local probe
@@ -181,7 +181,7 @@ end
 local function list(self)
   local found, err = rex.call("hosts.list", {})
   if not found then
-    rex.log("warn", "vitals: hosts.list: " .. tostring(err))
+    rex.log("warn", "rex-top: hosts.list: " .. tostring(err))
     return
   end
   local known, machines = {}, {}

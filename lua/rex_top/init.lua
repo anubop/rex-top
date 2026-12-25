@@ -1,4 +1,4 @@
--- Declares the Vitals block and an action that opens it. Rex runs the block
+-- Declares the rex-top block and an action that opens it. Rex runs the block
 -- itself, block.lua, in a process of its own.
 local M = {}
 
@@ -8,12 +8,12 @@ local DEFAULTS = {
                 -- their labels
   resources = { "cpu", "memory", "gpu", "disk", "network" },
   nvidia = true, -- false never runs nvidia-smi
-  alert_at = 90, -- percent from which a resource gets the alert color
+  warn_at = 75, -- percent from which a resource gets the warning color
+  alert_at = 90, -- and from which it gets the alert color
   -- Anything that rex.tui.style() takes. Names are the theme's own colors.
   colors = {
-    cpu = "blue", memory = "magenta", gpu = "green", disk = "yellow",
-    network = "cyan", alert = "red", warning = "yellow",
-    track = { light = "#e4e6ea", dark = 236 }, -- behind graphs, and the cursor
+    normal = "green", warning = "yellow", alert = "red",
+    track = { light = "#e4e6ea", dark = 236 }, -- behind bars, and the cursor
   },
 }
 
@@ -26,7 +26,7 @@ local function merge(defaults, opts)
   end
   for key in pairs(opts) do
     if defaults[key] == nil then
-      rex.log("warn", "rex-vitals: no option named " .. tostring(key))
+      rex.log("warn", "rex-top: no option named " .. tostring(key))
     end
   end
   return out
@@ -36,7 +36,7 @@ end
 function M.setup(opts)
   opts = opts or {}
   if not rex.plugin then
-    rex.log("warn", "rex-vitals needs Rex Server 1.1 or later")
+    rex.log("warn", "rex-top needs Rex Server 1.1 or later")
     return
   end
 
@@ -45,12 +45,12 @@ function M.setup(opts)
   local interval = math.floor(tonumber(settings.interval) or 2)
   settings.interval = math.max(1, math.min(60, interval))
   rex.plugin{
-    name = "anubop.vitals", module = "rex_vitals.block", settings = settings,
+    name = "anubop.top", module = "rex_top.block", settings = settings,
   }
 
   rex.action{
-    name = "vitals",
-    title = "Open Vitals",
+    name = "top",
+    title = "Open rex-top",
     description = "Show how busy your machines are, and with what.",
     run = function(ctx)
       local split, err = rex.session.new_split{
@@ -58,7 +58,7 @@ function M.setup(opts)
         direction = "horizontal",
         side = "after",
         focus = true,
-        layout = rex.layout.block{ flavor = "anubop.vitals.monitor" },
+        layout = rex.layout.block{ flavor = "anubop.top.monitor" },
       }
       if not split then error(err, 0) end
     end,

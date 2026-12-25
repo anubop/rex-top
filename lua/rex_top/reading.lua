@@ -299,18 +299,12 @@ function M.graph(values, width, height, top)
   return lines
 end
 
--- A value from 0 to 1 as a line `width` cells long, to half a cell. Returns
--- the part up to the value, and the rest.
-function M.line(value, width)
-  local halves = math.floor(math.max(0, math.min(1, value)) * width * 2 + 0.5)
-  if value > 0 then halves = math.max(1, halves) end
-  local full = math.floor(halves / 2)
-  if halves % 2 == 1 then
-    return ("━"):rep(full) .. "╸", ("━"):rep(width - full - 1)
-  elseif full == 0 or full == width then
-    return ("━"):rep(full), ("━"):rep(width - full)
-  end
-  return ("━"):rep(full), "╺" .. ("━"):rep(width - full - 1)
+-- How many of a bar's `width` cells a value from 0 to 1 fills. Anything above
+-- 0 shows, and only what is full looks full.
+function M.cells(value, width)
+  if value <= 0 then return 0 end
+  if value >= 0.995 then return width end
+  return math.max(1, math.min(width - 1, math.floor(value * width + 0.5)))
 end
 
 return M

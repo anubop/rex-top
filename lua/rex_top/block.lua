@@ -1,10 +1,10 @@
 -- Declares the block types. "monitor" is the one to open. The others have
 -- nothing to show: others.lua says what they are for.
-local cursor = require("rex_vitals.cursor")
-local machine = require("rex_vitals.machine")
-local others = require("rex_vitals.others")
-local reading = require("rex_vitals.reading")
-local view = require("rex_vitals.view")
+local cursor = require("rex_top.cursor")
+local machine = require("rex_top.machine")
+local others = require("rex_top.others")
+local reading = require("rex_top.reading")
+local view = require("rex_top.view")
 
 local HERE = "here" -- the ID of the machine that runs the block
 -- Seconds until a probe that nobody reads closes itself, for when the block
@@ -26,9 +26,9 @@ local read = {
 }
 
 rex.block_type{
-  name = "anubop.vitals.probe",
-  title = "Vitals Probe",
-  description = "Reads this machine for a Vitals block on another one.",
+  name = "anubop.top.probe",
+  title = "rex-top probe",
+  description = "Reads this machine for a rex-top block on another one.",
   create = function(self)
     machine.join(self.id, function() end)
     self.asked = rex.time.monotonic()
@@ -53,18 +53,18 @@ rex.block_type{
     },
   },
   draw = function(_, frame)
-    view.message(frame, "Vitals Probe", "A Vitals block uses this.")
+    view.message(frame, "rex-top probe", "A rex-top block uses this.")
   end,
 }
 
 rex.block_type{
-  name = "anubop.vitals.link",
-  title = "Vitals Link",
-  description = "Asks another machine for a Vitals block on this one.",
+  name = "anubop.top.link",
+  title = "rex-top link",
+  description = "Asks another machine for a rex-top block on this one.",
   create = others.linked,
   close = others.unlinked,
   draw = function(_, frame)
-    view.message(frame, "Vitals Link", "A Vitals block uses this.")
+    view.message(frame, "rex-top link", "A rex-top block uses this.")
   end,
 }
 
@@ -338,8 +338,8 @@ local function under(ui, event)
 end
 
 rex.block_type{
-  name = "anubop.vitals.monitor",
-  title = "Vitals",
+  name = "anubop.top.monitor",
+  title = "rex-top",
   description = "Shows how busy your machines are, and which programs use"
     .. " their CPU, memory, GPU, disk and network.",
 
@@ -432,7 +432,7 @@ rex.block_type{
       view.message(frame, "No readings. Press r to try again.",
         self.mine.problem, true)
     else
-      view.message(frame, "Vitals", "Taking the first reading…")
+      view.message(frame, "rex-top", "Taking the first reading…")
     end
   end,
 }

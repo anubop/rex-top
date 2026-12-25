@@ -39,14 +39,14 @@ function M.system()
   if not result then return nil, err end
   local name = result.stdout:lower():match("%a+")
   if name == "linux" or name == "darwin" then return name end
-  return nil, "Vitals doesn't know this system: " .. tostring(name)
+  return nil, "rex-top doesn't know this system: " .. tostring(name)
 end
 
 local function command(system, part, interval, resource)
-  local script = require("rex_vitals.samplers." .. system)[part]
+  local script = require("rex_top.samplers." .. system)[part]
   if system ~= "windows" then
     return {
-      "/bin/sh", "-c", script, "rex-vitals", tostring(interval), resource,
+      "/bin/sh", "-c", script, "rex-top", tostring(interval), resource,
     }
   end
   script = script:gsub("SECONDS", tostring(interval))

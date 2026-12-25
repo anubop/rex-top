@@ -1,9 +1,9 @@
 # Runs every sampler for a few seconds on this Windows machine, in the
-# PowerShell that Vitals uses. LUA names the Lua to use.
+# PowerShell that rex-top uses. LUA names the Lua to use.
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot\.."
 $lua = if ($env:LUA) { $env:LUA } else { 'lua' }
-$dir = New-Item -ItemType Directory "$env:TEMP\rex-vitals-$PID"
+$dir = New-Item -ItemType Directory "$env:TEMP\rex-top-$PID"
 $failed = $false
 $runs = foreach ($name in 'reading', 'disk', 'network', 'gpu') {
   $part = if ($name -eq 'reading') { 'reading' } else { 'details' }

@@ -2,8 +2,8 @@
 -- Run from the repository with Lua 5.1 or LuaJIT: lua test/screen_test.lua
 package.path = "test/?.lua;" .. package.path
 local check = require("check")
-local cursor = require("rex_vitals.cursor")
-local layout = require("rex_vitals.layout")
+local cursor = require("rex_top.cursor")
+local layout = require("rex_top.layout")
 local same = check.same
 
 -- Cards never go past the edges of the pane, and have a line for everything.
@@ -20,7 +20,7 @@ for machines = 1, 7 do
           same(#plan.heights, math.ceil(machines / plan.columns), "rows")
           same(plan.columns * (plan.width + 1) + 1 <= width, true, "width")
           same(total <= height, true, "height")
-          same(plan.bar >= 8 and plan.bar <= plan.width - 6, true, "bar")
+          same(plan.bar >= 6 and plan.bar <= plan.width - 6, true, "bar")
           for i, size in ipairs(sizes) do
             local lines = plan.heights[math.ceil(i / plan.columns)]
             same(size * plan.step + 2 <= lines, true, "every resource")
@@ -36,6 +36,8 @@ same(layout.cards({ 5, 6 }, 90, 40).note, true, "room for notes")
 same(layout.cards({ 5, 6 }, 90, 40).gap, 1, "room for blank lines")
 same(layout.cards({ 5, 6 }, 90, 20).gap, 0, "no room for blank lines")
 same(layout.cards({ 5, 6 }, 34, 50).step, 2, "bars below in a narrow pane")
+same(layout.cards({ 5, 6 }, 34, 35).gap, 0, "closer in a short one")
+same(layout.cards({ 5, 6 }, 40, 25).step, 1, "bars beside in a shorter one")
 same(layout.cards({ 5, 5, 5 }, 40, 10), nil, "no cards without room")
 
 -- Up and down go through every machine in a column, and stop at the ends.

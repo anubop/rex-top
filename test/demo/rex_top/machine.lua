@@ -1,5 +1,5 @@
--- Takes the place of lua/rex_vitals/machine.lua, with sample.lua's readings.
-local sample = require("rex_vitals.sample")
+-- Takes the place of lua/rex_top/machine.lua, with sample.lua's readings.
+local sample = require("rex_top.sample")
 
 local M = { latest = {}, step = 200 }
 

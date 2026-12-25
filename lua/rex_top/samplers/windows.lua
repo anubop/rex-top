@@ -10,7 +10,7 @@ using System; using System.Collections.Generic; using System.Diagnostics;
 using System.Globalization; using System.IO;
 using System.Net.NetworkInformation; using System.Runtime.InteropServices;
 using System.Text; using System.Threading;
-public static class RexVitals {
+public static class RexTop {
   static StreamWriter output = new StreamWriter(
     Console.OpenStandardOutput(), new UTF8Encoding(false)) { NewLine = "\n" };
   static void Print(string format, params object[] values) {
@@ -199,7 +199,7 @@ M.reading = HEAD .. GPU .. [==[
   }
 }
 '@
-[RexVitals]::Run(SECONDS)
+[RexTop]::Run(SECONDS)
 ]==]
 
 -- Windows counts every read and write of a program, not only the disk's. It
@@ -300,7 +300,7 @@ M.details = HEAD .. GPU .. [==[
   }
 }
 '@
-[RexVitals]::Run('RESOURCE', SECONDS)
+[RexTop]::Run('RESOURCE', SECONDS)
 ]==]
 
 return M

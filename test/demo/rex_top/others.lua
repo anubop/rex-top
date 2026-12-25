@@ -1,6 +1,6 @@
--- Takes the place of lua/rex_vitals/others.lua, with sample.lua's machines.
-local reading = require("rex_vitals.reading")
-local sample = require("rex_vitals.sample")
+-- Takes the place of lua/rex_top/others.lua, with sample.lua's machines.
+local reading = require("rex_top.reading")
+local sample = require("rex_top.sample")
 
 local M = {}
 M.__index = M

@@ -1,21 +1,21 @@
-# Vitals
+# rex-top
 
 A system monitor block for [Rex](https://www.superlogical.com/rex/docs). One
 pane shows every machine you use Rex on. Click a resource to see which
 programs are using it.
 
-![Four machines in one pane, each with a line for CPU, memory, GPU, VRAM, disk and network](docs/machines.png)
+![Four machines in one pane, each with a bar for CPU, memory, GPU, VRAM, disk and network](docs/machines.png)
 
-- **All your machines.** Vitals finds the hosts that Rex already knows and
+- **All your machines.** rex-top finds the hosts that Rex already knows and
   reads them through Rex. There is no port to open and no agent to run.
 - **What happened.** Each machine has an overview with the recent history of
   everything, on one time line.
 - **What is using it.** CPU, memory, GPU, disk and network each have a page
   with the programs behind them.
 - **Any size.** In a narrow or a short pane, everything moves closer to fit.
-- **Your theme.** Vitals uses your theme's own colors, in light and dark.
+- **Your theme.** rex-top uses your theme's own colors, in light and dark.
 - **Linux, macOS and Windows.** NVIDIA, AMD, Intel and Apple graphics.
-- **Read only.** Vitals installs nothing, writes no files, needs no
+- **Read only.** rex-top installs nothing, writes no files, needs no
   administrator, and stops reading when you close the last block.
 
 | | |
@@ -28,43 +28,43 @@ The pictures show made-up machines.
 
 ## Install
 
-Vitals needs Rex Server 1.1 or later, on every machine you want to see. Blocks
+rex-top needs Rex Server 1.1 or later, on every machine you want to see. Blocks
 like this one are still experimental in Rex, so an update may break it.
 
 With [Amber](https://github.com/rawnly/amber), add this to its list of
 plugins:
 
 ```lua
-{ "anubop/rex-vitals", main = "rex_vitals" }
+{ "anubop/rex-top", main = "rex_top" }
 ```
 
 Or clone the repository:
 
 ```sh
-git clone https://github.com/anubop/rex-vitals ~/.config/rex/rex-vitals
+git clone https://github.com/anubop/rex-top ~/.config/rex/rex-top
 ```
 
 Then add this to `~/.config/rex/init.lua`, or to `%APPDATA%\rex\init.lua` with
 your own path on Windows:
 
 ```lua
-local vitals = os.getenv("HOME") .. "/.config/rex/rex-vitals/lua/"
-package.path = package.path .. ";" .. vitals .. "?.lua;"
-  .. vitals .. "?/init.lua"
-require("rex_vitals").setup()
+local top = os.getenv("HOME") .. "/.config/rex/rex-top/lua/"
+package.path = package.path .. ";" .. top .. "?.lua;"
+  .. top .. "?/init.lua"
+require("rex_top").setup()
 ```
 
 Run `rex config reload` on that machine, and open the block with **Open
-Vitals** in the command palette, or with:
+rex-top** in the command palette, or with:
 
 ```sh
-rex block new anubop.vitals.monitor
+rex block new anubop.top.monitor
 ```
 
 To give it a key:
 
 ```lua
-rex.bind("cmd+shift+m", "vitals")
+rex.bind("cmd+shift+m", "top")
 ```
 
 ## Use
@@ -85,24 +85,25 @@ The arrow keys and `Enter` are all you need. Shading shows where you are.
 first machine. `h`, `j`, `k` and `l` work like the arrow keys. With one
 machine, its overview is the main page.
 
-The lines on the main page show how full something is right now. A network has
-no "full", so its line grows by a sixth for every tenfold, from 1 KB to 1 GB a
-second. A graphics card with its own memory gets a line for its VRAM too.
+The bars on the main page show how full something is right now: green, yellow
+from 75%, and red from 90%. A network has no "full", so its bar stays green
+and grows by a sixth for every tenfold, from 1 KB to 1 GB a second. A graphics
+card with its own memory gets a bar for its VRAM too.
 
 ## Options
 
 Pass any of these to `setup()`. These are the defaults:
 
 ```lua
-require("rex_vitals").setup{
+require("rex_top").setup{
   interval = 2,   -- seconds between readings
   hosts = true,   -- false for none, or a list such as { "studio", "attic" }
   resources = { "cpu", "memory", "gpu", "disk", "network" },
   nvidia = true,  -- false never runs nvidia-smi
-  alert_at = 90,  -- percent from which a resource gets the alert color
+  warn_at = 75,   -- percent from which a resource gets the warning color
+  alert_at = 90,  -- and from which it gets the alert color
   colors = {
-    cpu = "blue", memory = "magenta", gpu = "green", disk = "yellow",
-    network = "cyan", alert = "red", warning = "yellow",
+    normal = "green", warning = "yellow", alert = "red",
     track = { light = "#e4e6ea", dark = 236 },  -- the shading
   },
 }
@@ -135,8 +136,8 @@ rex block call -b BLOCK read_all
 CPU is a share of the whole machine, so 100% means that every core is busy.
 In WSL, Linux can't tell which programs use the GPU.
 
-If a host says "Vitals isn't installed there", install it on that host too.
-For each host, Vitals keeps two hidden blocks in your session, a link and a
+If a host says "rex-top isn't installed there", install it on that host too.
+For each host, rex-top keeps two hidden blocks in your session, a link and a
 probe. They close with the block.
 
 ## Develop
@@ -150,17 +151,17 @@ pwsh test/samplers.ps1               # reads this Windows machine
 
 | File | What it has |
 | --- | --- |
-| `lua/rex_vitals/init.lua` | `setup()` and the options |
-| `lua/rex_vitals/block.lua` | The block types, keys and mouse |
-| `lua/rex_vitals/view.lua` | Everything on screen |
-| `lua/rex_vitals/layout.lua` | How it fits into the pane |
-| `lua/rex_vitals/cursor.lua` | Where the arrow keys lead |
-| `lua/rex_vitals/machine.lua` | This machine's readings |
-| `lua/rex_vitals/others.lua` | Readings from your other hosts |
-| `lua/rex_vitals/samplers/` | The commands that read each system |
+| `lua/rex_top/init.lua` | `setup()` and the options |
+| `lua/rex_top/block.lua` | The block types, keys and mouse |
+| `lua/rex_top/view.lua` | Everything on screen |
+| `lua/rex_top/layout.lua` | How it fits into the pane |
+| `lua/rex_top/cursor.lua` | Where the arrow keys lead |
+| `lua/rex_top/machine.lua` | This machine's readings |
+| `lua/rex_top/others.lua` | Readings from your other hosts |
+| `lua/rex_top/samplers/` | The commands that read each system |
 | `test/demo/` | Made-up machines, for the pictures above |
 
-Vitals is not made by Superlogical. It was written with Claude Code.
+rex-top is not made by Superlogical. It was written with Claude Code.
 
 ## License
 

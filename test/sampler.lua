@@ -5,12 +5,12 @@
 --
 -- test/samplers.sh and test/samplers.ps1 put the two together.
 package.path = "lua/?.lua;" .. package.path
-local reading = require("rex_vitals.reading")
+local reading = require("rex_top.reading")
 
 local what, system, part, resource = arg[1], arg[2], arg[3], arg[4]
 
 if what == "script" then
-  local script = require("rex_vitals.samplers." .. system)[part]
+  local script = require("rex_top.samplers." .. system)[part]
   if system == "windows" then
     script = script:gsub("SECONDS", "1"):gsub("RESOURCE", resource or "")
   end

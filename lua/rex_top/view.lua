@@ -2,13 +2,13 @@
 -- Whatever can be clicked is added to `targets`, as { x, y, width, height,
 -- action, row }, where row is the ID of the row it selects. block.lua carries
 -- the actions out.
-local cursor = require("rex_vitals.cursor")
-local layout = require("rex_vitals.layout")
-local reading = require("rex_vitals.reading")
+local cursor = require("rex_top.cursor")
+local layout = require("rex_top.layout")
+local reading = require("rex_top.reading")
 
 local M = {}
 
--- Colors are the theme's own unless settings say otherwise, so that Vitals
+-- Colors are the theme's own unless settings say otherwise, so that rex-top
 -- fits every theme.
 local style = rex.tui.style
 local plain = style{}
@@ -50,11 +50,11 @@ local TITLES = {
   network = "Network", overview = "Overview",
 }
 
--- A resource keeps its color until it is nearly used up.
-local function tint(resource, value)
-  local color = colors[resource]
-  if value and value >= settings.alert_at then color = colors.alert end
-  return style{ fg = color }, style{ fg = color, bold = true }, color
+-- The color for how full something is, or for what has no "full".
+local function tint(value)
+  value = value or 0
+  return value >= settings.alert_at and colors.alert
+    or value >= settings.warn_at and colors.warning or colors.normal
 end
 
 local function shown(resource)
@@ -127,9 +127,9 @@ local function short(part)
     round(total * part.used / part.total), round(total), unit)
 end
 
--- What to show for a machine: a list of { id, resource, name, level, text,
--- note, past }. level goes from 0 to 1, and is nil before the first reading of
--- it. past is its history.
+-- What to show for a machine: a list of { id, resource, name, level, color,
+-- text, note, past }. level goes from 0 to 1, and is nil before the first
+-- reading of it. past is its history.
 function M.tiles(machine)
   local now, out = machine.now, {}
   if not now then return out end
@@ -138,6 +138,7 @@ function M.tiles(machine)
     tile.id = tile.id or tile.resource
     tile.name = tile.name or TITLES[tile.resource]
     tile.level = tile.value and tile.value / 100
+    tile.color = tint(tile.resource ~= "network" and tile.value or nil)
     tile.past = tile.past or machine.history[tile.resource]
     tile.text = tile.text or tile.value and rounded(tile.value) or "–"
     out[#out + 1] = tile
@@ -230,9 +231,9 @@ local function area(frame, x, y, width, height, values, top, color)
 end
 
 -- The cursor: the one name on screen with shading behind it.
-local function highlight(frame, x, y, text, color)
-  local look = style{ fg = color, bg = colors.track, bold = true }
-  frame:print(x - 1, y, look(" " .. text .. " "))
+local function highlight(frame, x, y, text)
+  frame:print(x - 1, y,
+    style{ bg = colors.track, bold = true }(" " .. text .. " "))
 end
 
 -- Settles which of the page's rows the cursor is on: the same as before, or
@@ -257,10 +258,13 @@ local function instead(ui, y, text)
   end
 end
 
--- How full something is: a line, and the rest of the way to full behind it.
-local function meter(frame, x, y, width, level, color)
-  local done, rest = reading.line(level or 0, width)
-  frame:print(x, y, style{ fg = color }(done), faint(rest))
+-- How full something is: a bar, and the rest of the way to full behind it. It
+-- is a little lower than a line of text, so that bars don't touch. One that is
+-- below its name is thinner, and close to it.
+local function meter(frame, x, y, width, level, color, below)
+  local cells, cell = reading.cells(level or 0, width), below and "▀" or "▆"
+  frame:print(x, y, style{ fg = color }(cell:rep(cells)),
+    faint(cell:rep(width - cells)))
 end
 
 -- The ID of the tile with the cursor, or nil if that is on another machine.
@@ -284,16 +288,15 @@ local function grid(ui, x, y, plan, machine)
   local below = plan.step == 2
   local wide = below and plan.bar or layout.NAME + layout.VALUE
   for _, tile in ipairs(M.tiles(machine)) do
-    local alert = tile.resource ~= "network" and tile.value or nil
-    local _, _, color = tint(tile.resource, alert)
     if at == tile.id then
-      highlight(frame, x, y, tile.name, color)
+      highlight(frame, x, y, tile.name)
     else
       frame:print(x, y, dim(tile.name))
     end
     right(frame, x, wide, y, bold, tile.text)
     local bar = below and x or x + wide + 2
-    meter(frame, bar, y + plan.step - 1, plan.bar, tile.level, color)
+    meter(frame, bar, y + plan.step - 1, plan.bar, tile.level, tile.color,
+      below)
     if plan.note and tile.note then
       frame:print(bar + plan.bar + 2, y,
         dim(rex.text.truncate(tile.note, layout.NOTE)))
@@ -330,12 +333,11 @@ local function header(ui, list, machine, current)
   local frame, edge = ui.frame, 3 + ui.width
   local note, look = status(ui, machine)
   local x, y = 3, 1
-  local function name(text, here, focused, color, action)
+  local function name(text, here, focused, action)
     if here and focused then
-      highlight(frame, x, y, text, color)
+      highlight(frame, x, y, text)
     else
-      frame:print(x, y,
-        (here and style{ fg = color, bold = true } or dim)(text))
+      frame:print(x, y, (here and bold or dim)(text))
     end
     ui.targets[#ui.targets + 1] = {
       x = x - 1, y = y, width = rex.text.width(text) + 2, action = action,
@@ -348,10 +350,10 @@ local function header(ui, list, machine, current)
     length = length + rex.text.width(one.name) + 3
   end
   local some = not ui.alone and length + rex.text.width(note) > ui.width
-  if not ui.alone then name("All", false, false, nil, { type = "back" }) end
+  if not ui.alone then name("All", false, false, { type = "back" }) end
   for _, one in ipairs(some and { machine } or list) do
     local text = rex.text.truncate(one.name, math.max(1, edge - x))
-    name(text, one == machine, ui.focus == "machines", nil,
+    name(text, one == machine, ui.focus == "machines",
       { type = "open", machine = one.id, tile = ui.tile })
   end
   if some then
@@ -366,7 +368,7 @@ local function header(ui, list, machine, current)
   for _, page in ipairs(M.pages(machine)) do
     local title = TITLES[page]
     if x > 3 and x + #title > edge then x, y = 3, y + 1 end
-    name(title, page == current, ui.focus == "pages", colors[page],
+    name(title, page == current, ui.focus == "pages",
       { type = "open", machine = machine.id, tile = page })
   end
   return y + 2
@@ -406,7 +408,7 @@ end
 -- history below it. Returns the next free row.
 local function hero(ui, y, height, page)
   local frame = ui.frame
-  local x = numeral(frame, 3, y, page.text, page.look) + 4
+  local x = numeral(frame, 3, y, page.text, style{ fg = page.color }) + 4
   local beside = true
   for _, note in ipairs(page.notes) do
     beside = beside and x + rex.text.width(note) <= 3 + ui.width
@@ -454,10 +456,9 @@ end
 local function pages(ui, machine, resource)
   local now, history, out = machine.now, machine.history, {}
   local function add(value, page)
-    local look, _, color = tint(resource, value)
     page.name = page.name or page.notes[1]
     page.text = page.text or rounded(value or 0)
-    page.look, page.color = look, color
+    page.color = tint(value)
     out[#out + 1] = page
   end
   if resource == "cpu" then
@@ -503,14 +504,13 @@ end
 
 -- How full a card's memory is, in a line. Returns the next free row.
 local function vram(ui, y, page)
-  local frame, color = ui.frame, select(3, tint("gpu", page.vram))
-  local value = rounded(page.vram)
+  local frame, value = ui.frame, rounded(page.vram)
   local x = 3 + layout.NAME + layout.VALUE + 2
   local width = 3 + ui.width - x - rex.text.width(page.size) - 2
   frame:print(3, y, dim("VRAM"))
   right(frame, 3, layout.NAME + layout.VALUE, y, bold, value)
   if width >= 8 then
-    meter(frame, x, y, width, page.vram / 100, color)
+    meter(frame, x, y, width, page.vram / 100, tint(page.vram))
     x = x + width + 2
   end
   frame:print(x, y, dim(page.size))
@@ -624,7 +624,6 @@ local function programs(ui, y, found, resource)
     ui.top = math.max(at - room + 1, math.min(ui.top, at))
   end
 
-  local _, _, color = tint(resource)
   for i = ui.top, math.min(#rows, ui.top + room - 1) do
     local row, line = rows[i], y + 1 + i - ui.top
     local selected = i == at
@@ -639,7 +638,7 @@ local function programs(ui, y, found, resource)
     local count = row.count and " ×" .. row.count or ""
     local width = name_width - #lead - rex.text.width(count)
     local name = rex.text.truncate(row.name, math.max(1, width))
-    local look = selected and style{ fg = color, bg = shade, bold = true }
+    local look = selected and style{ bg = shade, bold = true }
       or row.member and quiet or normal
     frame:print(3 + #lead, line, look(name), quiet(count))
     local x = first
@@ -687,12 +686,10 @@ local function overview(ui, y, machine)
   end
   local at = settle(ui, rows)
   for i, tile in ipairs(rows) do
-    local _, strong, color = tint(tile.resource,
-      tile.resource ~= "network" and tile.value or nil)
     if i == at then
-      highlight(frame, 3, y, tile.name, color)
+      highlight(frame, 3, y, tile.name)
     else
-      frame:print(3, y, strong(tile.name))
+      frame:print(3, y, dim(tile.name))
     end
     if beside and tall > 1 then
       frame:print(3, y + 1, bold(tile.text))
@@ -703,7 +700,8 @@ local function overview(ui, y, machine)
       frame:print(12, y, bold(tile.text))
     end
     local top = tile.resource == "network" and ceiling(tile.past, width)
-    area(frame, x, y + lines, width, tall, tile.past, top or 100, color)
+    area(frame, x, y + lines, width, tall, tile.past, top or 100,
+      tile.color)
     if beside then
       frame:print(x + width + 2, y, dim(top and short_rate(top) or "100%"))
     end
@@ -750,12 +748,10 @@ end
 
 -- A machine's tile as just its value.
 local function small(ui, x, y, machine, tile, at)
-  local alert = tile.resource ~= "network" and tile.value or nil
-  local look, _, color = tint(tile.resource, alert)
   if at == tile.id then
-    highlight(ui.frame, x, y, tile.text, color)
+    highlight(ui.frame, x, y, tile.text)
   else
-    ui.frame:print(x, y, look(tile.text))
+    ui.frame:print(x, y, style{ fg = tile.color }(tile.text))
   end
   ui.targets[#ui.targets + 1] = {
     x = x - 1, y = y, width = 10,

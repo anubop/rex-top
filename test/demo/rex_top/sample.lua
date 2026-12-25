@@ -1,4 +1,4 @@
--- Made-up machines, for pictures of Vitals that show nobody's own.
+-- Made-up machines, for pictures of rex-top that show nobody's own.
 local M = {}
 
 local GB = 1024 * 1024 * 1024
