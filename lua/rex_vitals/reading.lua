@@ -221,8 +221,15 @@ function M.share(part)
   return 100 * part.used / part.total
 end
 
+-- How full a card's own memory is, or nil if it has none, as on a Mac.
+function M.vram(gpu)
+  return gpu.used and (gpu.total or 0) > 0 and M.share(gpu) or nil
+end
+
 function M.history()
-  return { cpu = {}, memory = {}, disk = {}, network = {}, gpus = {} }
+  return {
+    cpu = {}, memory = {}, disk = {}, network = {}, gpus = {}, vram = {},
+  }
 end
 
 local function keep(list, value)
@@ -240,6 +247,8 @@ function M.remember(history, now)
   for _, gpu in ipairs(now.gpus or {}) do
     history.gpus[gpu.index] = history.gpus[gpu.index] or {}
     keep(history.gpus[gpu.index], gpu.use)
+    history.vram[gpu.index] = history.vram[gpu.index] or {}
+    keep(history.vram[gpu.index], M.vram(gpu))
   end
 end
 
@@ -290,13 +299,18 @@ function M.graph(values, width, height, top)
   return lines
 end
 
--- A value from 0 to 1 as a line of `width` cells, to an eighth of a cell.
+-- A value from 0 to 1 as a line `width` cells long, to half a cell. Returns
+-- the part up to the value, and the rest.
 function M.line(value, width)
-  local ENDS = { "▏", "▎", "▍", "▌", "▋", "▊", "▉" }
-  local eighths = math.floor(math.max(0, math.min(1, value)) * width * 8)
-  local full = math.floor(eighths / 8)
-  local text = ("█"):rep(full) .. (ENDS[eighths % 8] or "")
-  return text .. (" "):rep(width - full - (eighths % 8 > 0 and 1 or 0))
+  local halves = math.floor(math.max(0, math.min(1, value)) * width * 2 + 0.5)
+  if value > 0 then halves = math.max(1, halves) end
+  local full = math.floor(halves / 2)
+  if halves % 2 == 1 then
+    return ("━"):rep(full) .. "╸", ("━"):rep(width - full - 1)
+  elseif full == 0 or full == width then
+    return ("━"):rep(full), ("━"):rep(width - full)
+  end
+  return ("━"):rep(full), "╺" .. ("━"):rep(width - full - 1)
 end
 
 return M

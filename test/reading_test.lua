@@ -107,9 +107,14 @@ do
   same(reading.graph({ 0, 100 }, 4, 1, 100)[1], "  ▁█", "a graph with room")
   same(reading.graph({ 9, 0, 100 }, 2, 1, 100)[1], "▁█", "only the newest")
   same(reading.graph({ 50 }, 1, 2, 100)[1], " ", "above half")
-  same(reading.line(0.5, 4), "██  ", "half a line")
-  same(reading.line(0.4, 4), "█▌  ", "a line that ends within a cell")
-  same(reading.line(2, 3), "███", "a line that is more than full")
+  local function line(value, width)
+    return table.concat({ reading.line(value, width) }, "|")
+  end
+  same(line(0.5, 4), "━━|╺━", "half a line")
+  same(line(0.4, 4), "━╸|━━", "a line that ends within a cell")
+  same(line(0.001, 3), "╸|━━", "next to nothing still shows")
+  same(line(0, 2), "|━━", "nothing")
+  same(line(2, 3), "━━━|", "a line that is more than full")
 end
 
 check.finish()

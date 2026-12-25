@@ -6,60 +6,51 @@ local cursor = require("rex_vitals.cursor")
 local layout = require("rex_vitals.layout")
 local same = check.same
 
--- Rows of tiles are about as long as each other, and none is left out.
-for count = 1, 9 do
-  for width = 1, 200 do
-    local rows, across = layout.rows(count, width)
-    same(rows * across >= count, true, "room for every tile")
-    same((rows - 1) * across < count, true, "no empty row")
-    local need = across * (layout.TILE + layout.GAP) - layout.GAP
-    same(across == 1 or need <= width, true, "tiles side by side fit")
-  end
-end
-
--- Cards never go past the edges of the pane.
+-- Cards never go past the edges of the pane, and have a line for everything.
 for machines = 1, 7 do
-  for tiles = 1, 7 do
+  for most = 1, 9 do
+    local sizes = {}
+    for i = 1, machines do sizes[i] = math.max(1, most - i % 3) end
     for width = 10, 220, 7 do
       for height = 1, 90, 4 do
-        local plan = layout.cards(machines, tiles, width, height)
+        local plan = layout.cards(sizes, width, height)
         if plan then
-          local down = math.ceil(machines / plan.columns)
+          local total = 0
+          for _, lines in ipairs(plan.heights) do total = total + lines end
+          same(#plan.heights, math.ceil(machines / plan.columns), "rows")
           same(plan.columns * (plan.width + 1) + 1 <= width, true, "width")
-          same(down * plan.height <= height, true, "height")
-          same(plan.rows * plan.across >= tiles, true, "every tile")
-          same(plan.tall >= 2, true, "room for a name and a value")
+          same(total <= height, true, "height")
+          same(plan.bar >= 8 and plan.bar <= plan.width - 6, true, "bar")
+          for i, size in ipairs(sizes) do
+            local lines = plan.heights[math.ceil(i / plan.columns)]
+            same(size * plan.step + 2 <= lines, true, "every resource")
+          end
         end
       end
     end
   end
 end
-same(layout.cards(2, 5, 40, 40).rows, 3, "a narrow card wraps its tiles")
-same(layout.cards(2, 5, 92, 40).rows, 1, "a wide one doesn't")
-same(layout.cards(9, 5, 40, 10), nil, "no cards without room")
+same(layout.cards({ 5, 6 }, 90, 40).columns, 1, "one above the other")
+same(layout.cards({ 5, 6 }, 180, 40).columns, 2, "side by side")
+same(layout.cards({ 5, 6 }, 90, 40).note, true, "room for notes")
+same(layout.cards({ 5, 6 }, 90, 40).gap, 1, "room for blank lines")
+same(layout.cards({ 5, 6 }, 90, 20).gap, 0, "no room for blank lines")
+same(layout.cards({ 5, 6 }, 34, 50).step, 2, "bars below in a narrow pane")
+same(layout.cards({ 5, 5, 5 }, 40, 10), nil, "no cards without room")
 
--- Up and down stay in their column, and stop at the ends.
-same(cursor.vertical(3, 1, 1, 1), 2, "down")
-same(cursor.vertical(3, 3, 1, 1), 3, "down from the last")
-same(cursor.vertical(3, 1, -1, 1), 1, "up from the first")
-same(cursor.vertical(4, 2, 1, 2), 4, "down in the second column")
-same(cursor.vertical(4, 4, 1, 2), 4, "down from the last row")
-same(cursor.vertical(3, 2, 1, 2), 3, "down to a row that is shorter")
-same(cursor.vertical(3, nil, 1, 1), 1, "down from nowhere")
-same(cursor.vertical(3, nil, -1, 1), 3, "up from nowhere")
-
--- Left and right stay in their row of machines and go around.
-local function across(at, tile, step, columns)
-  local a, b = cursor.horizontal({ 5, 4, 5 }, at, tile, step, columns)
+-- Up and down go through every machine in a column, and stop at the ends.
+local function down(at, tile, step, columns)
+  local a, b = cursor.vertical({ 5, 4, 6 }, at, tile, step, columns)
   return a .. "/" .. b
 end
-same(across(1, 1, 1, 1), "1/2", "right")
-same(across(1, 5, 1, 1), "1/1", "right from the last tile")
-same(across(1, 1, -1, 1), "1/5", "left from the first tile")
-same(across(1, 5, 1, 2), "2/1", "right to the card beside")
-same(across(2, 4, 1, 2), "1/1", "right from the last card in the row")
-same(across(1, 1, -1, 2), "2/4", "left from the first card in the row")
-same(across(3, 5, 1, 2), "3/1", "right with no card beside")
+same(down(1, 1, 1, 1), "1/2", "down")
+same(down(1, 5, 1, 1), "2/1", "down from the last tile")
+same(down(2, 1, -1, 1), "1/5", "up from the first tile")
+same(down(1, 1, -1, 1), "1/1", "up from the first of all")
+same(down(3, 6, 1, 1), "3/6", "down from the last of all")
+same(down(1, 5, 1, 2), "3/1", "down in the first column")
+same(down(2, 4, 1, 2), "3/1", "down to a row that is shorter")
+same(down(3, 1, -1, 2), "1/5", "up in the first column")
 
 -- The cursor keeps to its resource on machines that differ.
 local two = {
@@ -73,6 +64,7 @@ same(cursor.tile(two, "gpu2"), 3, "the second card")
 same(cursor.tile(two, "gpu4"), 2, "a card that this machine doesn't have")
 same(cursor.tile(two, "gpu"), 2, "a resource")
 same(cursor.tile(none, "gpu2"), 1, "no card at all")
+same(cursor.tile(two, "vram1"), 2, "a card without memory of its own")
 same(cursor.tile(none, nil), 1, "no tile")
 same(cursor.tile({}, "cpu"), 1, "no tiles")
 same(table.concat(cursor.resources(two), " "), "cpu gpu disk", "resources")

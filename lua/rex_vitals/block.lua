@@ -219,13 +219,14 @@ local function act(self, target)
   self:redraw()
 end
 
--- The machines that can be read, and where the cursor is among them.
+-- The machines that can be read, and which has the cursor: the first if it is
+-- on none of them.
 local function readable(self)
   local out = {}
   for _, one in ipairs(list(self)) do
     if one.now then out[#out + 1] = one end
   end
-  return out, cursor.place(out, current(self).id)
+  return out, cursor.place(out, current(self).id) or out[1] and 1
 end
 
 -- On a page, the arrow keys move through what is on screen from top to bottom:
@@ -251,44 +252,49 @@ local function through_page(self, step)
   self:redraw()
 end
 
+-- On the main page, to the resource above or below, through every machine.
+local function next_tile(self, step)
+  local ui, all, at = self.ui, readable(self)
+  if not at then return end
+  local sizes, stops = {}, {}
+  for i, one in ipairs(all) do
+    stops[i] = view.stops(one)
+    sizes[i] = #stops[i]
+  end
+  local tile = cursor.tile(stops[at], ui.tile)
+  at, tile = cursor.vertical(sizes, at, tile, step, ui.columns)
+  ui.machine, ui.tile = all[at].id, stops[at][tile].id
+  moved(self)
+end
+
+-- To the machine before or after, on the same resource. On a page, the main
+-- page is before the first one.
+local function next_machine(self, step)
+  local open = page(self)
+  local all = open and list(self) or readable(self)
+  local at = (cursor.place(all, current(self).id) or 1) + step
+  if at < 1 and open then return back(self) end
+  local one = all[math.max(1, math.min(#all, at))]
+  if not one then return end
+  self.ui.machine, self.ui.opened = one.id, {}
+  moved(self)
+end
+
 local function vertical(step)
   return function(self)
     if page(self) then return through_page(self, step) end
-    local ui, all, at = self.ui, readable(self)
-    if #all == 0 then return end
-    ui.machine = all[cursor.vertical(#all, at, step, ui.columns or 1)].id
-    moved(self)
+    return (self.ui.flat and next_machine or next_tile)(self, step)
   end
-end
-
--- The main page is to the left of the first machine.
-local function next_machine(self, step)
-  local all = list(self)
-  local at = cursor.place(all, current(self).id) + step
-  if at < 1 then return back(self) end
-  self.ui.machine, self.ui.opened = all[math.min(#all, at)].id, {}
-  moved(self)
 end
 
 local function horizontal(step)
   return function(self)
     local ui, open = self.ui, page(self)
-    if open and ui.focus == "machines" then return next_machine(self, step) end
-    if open then
+    if open and ui.focus ~= "machines" then
       ui.tile = cursor.turn(view.pages(current(self)), open, step)
       return moved(self)
     end
-    local all, at = readable(self)
-    if not at then return end
-    local sizes, stops = {}, {}
-    for i, one in ipairs(all) do
-      stops[i] = view.stops(one)
-      sizes[i] = #stops[i]
-    end
-    local tile = cursor.tile(stops[at], ui.tile)
-    at, tile = cursor.horizontal(sizes, at, tile, step, ui.columns or 1)
-    ui.machine, ui.tile = all[at].id, stops[at][tile].id
-    moved(self)
+    return (not open and ui.flat and next_tile or next_machine)(self, step)
   end
 end
 
@@ -308,7 +314,7 @@ local function sort(self)
   local resource = wanted(self, one)
   if not resource then return end
   local found = one.details[resource]
-  local sorts = view.sorts(resource, found and found.kind)
+  local sorts = view.sorts(resource, found and found.kind, ui.tile)
   ui.sort[resource] = cursor.turn(sorts, ui.sort[resource] or sorts[1], 1)
   self:redraw()
 end
@@ -341,8 +347,8 @@ rex.block_type{
     local state = self.state
     self.ui = {
       machine = state.machine or HERE, tile = state.tile or "overview",
-      open = state.open or false, focus = "pages", order = {}, opened = {},
-      sort = {},
+      open = state.open or false, focus = "pages", order = {}, columns = 1,
+      opened = {}, sort = {},
     }
     self.mine = {
       id = HERE, name = "This machine", details = {},

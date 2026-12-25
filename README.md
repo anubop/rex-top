@@ -4,7 +4,7 @@ A system monitor block for [Rex](https://www.superlogical.com/rex/docs). One
 pane shows every machine you use Rex on. Click a resource to see which
 programs are using it.
 
-![Four machines in one pane, each with a bar for CPU, memory, GPU, disk and network](docs/machines.png)
+![Four machines in one pane, each with a line for CPU, memory, GPU, VRAM, disk and network](docs/machines.png)
 
 - **All your machines.** Vitals finds the hosts that Rex already knows and
   reads them through Rex. There is no port to open and no agent to run.
@@ -12,7 +12,7 @@ programs are using it.
   everything, on one time line.
 - **What is using it.** CPU, memory, GPU, disk and network each have a page
   with the programs behind them.
-- **Any size.** In a narrow or a short pane, the bars move and shrink to fit.
+- **Any size.** In a narrow or a short pane, everything moves closer to fit.
 - **Your theme.** Vitals uses your theme's own colors, in light and dark.
 - **Linux, macOS and Windows.** NVIDIA, AMD, Intel and Apple graphics.
 - **Read only.** Vitals installs nothing, writes no files, needs no
@@ -20,7 +20,7 @@ programs are using it.
 
 | | |
 | --- | --- |
-| ![The overview of one machine, with a graph for each resource](docs/overview.png) | ![A narrow pane, with the bars in two columns](docs/narrow.png) |
+| ![The overview of one machine, with a graph for each resource](docs/overview.png) | ![The same machines in a narrow pane](docs/narrow.png) |
 | ![The CPU page, with one program opened into its processes](docs/cpu.png) | ![The GPU page of another machine](docs/gpu.png) |
 | ![The disk page](docs/disk.png) | ![The network page in a light theme](docs/network.png) |
 
@@ -73,8 +73,8 @@ The arrow keys and `Enter` are all you need. Shading shows where you are.
 
 | Key | Mouse | What it does |
 | --- | --- | --- |
-| `↑` `↓` | Scroll | Move between machines, and on a page between its lines: the machines, the pages, and the programs or graphs |
-| `←` `→` | Click a name | Go to the next resource, page or machine |
+| `↑` `↓` | Scroll | Move through the resources of every machine. On a page, move between the machines, the pages, and the programs or graphs |
+| `←` `→` | Click a name | Go to the next machine. On a page, go to the next page, or from the machines to the next machine |
 | `Enter` | Click | Open a machine, a resource or a program. At the top of a page, go back |
 | `Backspace` `Esc` | Click **All** | Go to the main page |
 | `s` | Click a heading | Sort by another column |
@@ -85,9 +85,9 @@ The arrow keys and `Enter` are all you need. Shading shows where you are.
 first machine. `h`, `j`, `k` and `l` work like the arrow keys. With one
 machine, its overview is the main page.
 
-A bar on the main page shows how full something is right now. A network has no
-"full", so its bar rises by a sixth for every tenfold, from 1 KB to 1 GB a
-second.
+The lines on the main page show how full something is right now. A network has
+no "full", so its line grows by a sixth for every tenfold, from 1 KB to 1 GB a
+second. A graphics card with its own memory gets a line for its VRAM too.
 
 ## Options
 
