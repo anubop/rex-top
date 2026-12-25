@@ -54,9 +54,9 @@ function M.cards(sizes, width, height)
       plan.heights[#plan.heights + 1], total = tallest, total + tallest
     end
     -- Long bars and blank lines are good, and so are cards that aren't far
-    -- wider than what they say.
-    local score = math.min(40, plan.bar) / 8 + space.score - columns / 2
-      - (card > WIDEST and 3 or 0)
+    -- wider than what they say. Bars beside names are thicker than below.
+    local score = math.min(NOTED, plan.bar) / 8 + space.score - columns / 2
+      - (step == 2 and 0.5 or 0) - (card > WIDEST and 3 or 0)
     if total <= height and (not best or score > most) then
       best, most = plan, score
     end
