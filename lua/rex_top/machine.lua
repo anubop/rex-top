@@ -1,5 +1,6 @@
 -- This machine's readings. The commands behind them run once for all open
 -- blocks, and only while something needs them.
+local held = require("rex_top.held")
 local reading = require("rex_top.reading")
 local samplers = require("rex_top.samplers")
 
@@ -122,23 +123,25 @@ local function drop(name)
   commands[name], details[name] = nil, nil
 end
 
--- Rex stops a command when the callback that started it returns, so this one
--- stays for as long as a block is open.
+local function prepare()
+  local err
+  system, err = samplers.system()
+  if system then
+    commands = { reading = sampler() }
+    if settings.nvidia then commands.nvidia = nvidia() end
+  else
+    M.problem = tostring(err)
+    tell()
+  end
+end
+
 local tend_all
 function tend_all()
   if tending then return end
-  tending = true
-  rex.after(0, function()
-    local err
-    system, err = samplers.system()
-    if system then
-      commands = { reading = sampler() }
-      if settings.nvidia then commands.nvidia = nvidia() end
-    else
-      M.problem = tostring(err)
-      tell()
-    end
-    while system and next(users) do
+  tending, system = true, nil
+  held.add(function()
+    if not system then prepare() end
+    if system and next(users) then
       for resource, untill in pairs(wanted) do
         if untill < rex.time.monotonic() then
           wanted[resource] = nil
@@ -148,12 +151,13 @@ function tend_all()
         end
       end
       for _, command in pairs(commands) do tend(command) end
-      rex.sleep(0.25)
+      return true
     end
     for name in pairs(commands) do drop(name) end
     cards, wanted, M.latest, tending = {}, {}, nil, false
     -- A block can have opened while the commands were ending.
     if system and next(users) then tend_all() end
+    return false
   end)
 end
 

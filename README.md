@@ -137,8 +137,11 @@ CPU is a share of the whole machine, so 100% means that every core is busy.
 In WSL, Linux can't tell which programs use the GPU.
 
 If a host says "rex-top isn't installed there", install it on that host too.
-For each host, rex-top keeps two hidden blocks in your session, a link and a
-probe. They close with the block.
+
+rex-top starts no sessions. To read a host, it runs `rex do` on this machine,
+connected to that host, and keeps one hidden block, a probe, in a session that
+is already open there. Both end when you close rex-top. A host without any
+session says "no session is open there" until you open one.
 
 ## Develop
 
@@ -158,6 +161,8 @@ pwsh test/samplers.ps1               # reads this Windows machine
 | `lua/rex_top/cursor.lua` | Where the arrow keys lead |
 | `lua/rex_top/machine.lua` | This machine's readings |
 | `lua/rex_top/others.lua` | Readings from your other hosts |
+| `lua/rex_top/remote.lua` | What `rex do` runs to read one of them |
+| `lua/rex_top/held.lua` | Keeps the commands running |
 | `lua/rex_top/samplers/` | The commands that read each system |
 | `test/demo/` | Made-up machines, for the pictures above |
 

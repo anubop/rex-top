@@ -1,28 +1,52 @@
--- Readings from the server's other hosts. For each host there are two hidden
--- blocks: the probe runs there and reads it, and the link runs here and asks
--- the probe. This needs rex-top on that host too.
---
--- Rex runs the callbacks of one block one at a time, but those of different
--- blocks side by side. Waiting in a link keeps a slow host from holding up the
--- keys, or any other host.
+-- Readings from the server's other hosts. For each host, the rex command runs
+-- remote.lua here, connected to that host, and passes on what it reads. This
+-- needs rex-top on that host too.
+local held = require("rex_top.held")
+local reading = require("rex_top.reading")
+
 local M = {}
 M.__index = M
 
-local CREATOR = "anubop.top"
 local LISTED = 10   -- seconds between looks at the list of hosts
 local RETRY = 10    -- seconds before asking a host again after it failed
 local SOON = 0.25   -- seconds before asking again for what isn't ready yet
 local PATIENCE = 40 -- how often to do that before leaving it to tick()
+local SILENT = 30   -- seconds without an answer after which a host is gone
+local ENDING = 5    -- seconds for a command to close its probe
 
-local links = {} -- link blocks, by ID
-local owned = {} -- those that a machine below uses
+-- The server runs this plugin with its own rex command, which may not be on
+-- the PATH. "$PPID" is this plugin.
+local FIND_REX = [[
+rex=$(readlink "/proc/$PPID/exe" 2>/dev/null || ps -o comm= -p "$PPID")
+case $rex in */rex) ;; *) rex=rex ;; esac
+exec "$rex" "$@"
+]]
+
+local function command(endpoint)
+  local root = package.path:match("([^;]*)%?%.lua")
+  local out = {
+    "--autostart=false", "--timeout=10s", "-S", endpoint,
+    "do", root .. "rex_top/remote.lua",
+  }
+  if package.config:sub(1, 1) == "\\" then
+    table.insert(out, 1, "rex.exe")
+  else
+    for i, word in ipairs{ "/bin/sh", "-c", FIND_REX, "rex-top" } do
+      table.insert(out, i, word)
+    end
+  end
+  return out
+end
 
 local function reason(err)
   err = tostring(err)
-  if err:find("flavor") or err:find("creator") or err:find("not_found") then
+  if err:find("flavor") or err:find("creator") then
     return "rex-top isn't installed there"
+  elseif err:find("connecting to") or err:find("no Rex server") then
+    return "no answer"
   end
-  return (err:match("[^\r\n]+"))
+  err = err:gsub("^Error: ", "")
+  return err:match("[^\r\n]+") or "no answer"
 end
 
 -- Two labels can lead to one machine, and a list can name its own machine.
@@ -55,66 +79,14 @@ function M.watch(watch)
   return setmetatable(watch, M)
 end
 
--- Call this when a link block starts. Rex also brings back links from before
--- a restart, which nothing uses any more.
-function M.linked(link)
-  links[link.id] = link
-  link:every(5, function()
-    if not owned[link.id] then link:close() end
-  end)
-end
-
-function M.unlinked(link)
-  links[link.id], owned[link.id] = nil, nil
-end
-
-local function connect(machine)
-  if machine.link and links[machine.link.id] then return end
-  local made, err = rex.session.new_block{
-    flavor = CREATOR .. ".link", label = "rex-top link",
-  }
-  machine.link = made and links[made.block_id]
-  machine.asking, machine.probe = false, nil
-  if machine.link then
-    owned[machine.link.id] = true
-  else
-    machine.problem = reason(err)
-  end
-end
-
+-- Leaves a machine. Its command then ends, in connect() below.
 local function disconnect(machine)
-  local link, probe = machine.link, machine.probe
-  machine.link, machine.probe = nil, nil
-  if not link or not links[link.id] then return end
-  owned[link.id] = nil
-  link:after(0, function()
-    if probe then probe:stop() end -- only the probe can close itself
-    link:close()
-  end)
+  machine.wire = nil
 end
 
 function M:stop()
   self.stopped = true
   for _, machine in ipairs(self.machines) do disconnect(machine) end
-end
-
--- Asks a machine, through a new probe if there is none or it is gone. Call
--- this in the machine's link.
-local function read(machine, resource)
-  if machine.probe then
-    local now = machine.probe:read{ resource = resource }
-    if now then return now end
-    machine.probe = nil
-  end
-  local made, err = rex.session.new_block{
-    flavor = CREATOR .. ".probe", host = machine.id, label = "rex-top probe",
-  }
-  if not made then return nil, err end
-  local probe
-  probe, err = rex.block(made.block_id, CREATOR)
-  if not probe then return nil, err end
-  machine.probe = probe
-  return probe:read{ resource = resource }
 end
 
 local function find_duplicates(self)
@@ -133,49 +105,105 @@ local function find_duplicates(self)
   end
 end
 
--- Keeps one answer. Returns whether to ask again soon.
-local function take(self, machine, resource, now, err)
-  if now and now.ready then
+local function fail(self, machine, err)
+  machine.now, machine.problem = nil, reason(err)
+  machine.retry_at = rex.time.monotonic() + RETRY
+  self.changed()
+end
+
+-- Takes one answer, and asks again for what wasn't ready.
+local function take(self, machine, wire, now)
+  local resource = wire.resource
+  wire.asked_at = nil
+  local early
+  if now.ready then
     machine.problem = nil
     self.answered(machine, now)
     find_duplicates(self)
-    return resource and not now.uses and not now.problem
-  elseif now and not now.problem then
-    return true -- it is taking its first reading
+    early = resource and not now.uses and not now.problem
+    self.changed()
+  elseif now.problem then
+    wire.again = false
+    return fail(self, machine, now.problem)
+  else
+    early = true -- it is taking its first reading
   end
-  machine.now, machine.probe = nil, nil
-  machine.problem = reason(now and now.problem or err)
-  machine.retry_at = rex.time.monotonic() + RETRY
+  if wire.again then
+    self:ask(machine)
+  elseif early and not wire.waiting and wire.tries < PATIENCE then
+    wire.waiting = true
+    self.block:after(SOON, function()
+      wire.waiting = false
+      if machine.wire == wire then self:ask(machine, wire.tries + 1) end
+    end)
+  end
+end
+
+-- Starts the command for a machine. A host can have several addresses: this
+-- takes the next one after a failure.
+local function start(self, machine, wire)
+  local endpoints = machine.endpoints
+  local at = (machine.failures or 0) % #endpoints + 1
+  return rex.exec.start(command(endpoints[at]), {
+    stdin = true, timeout = math.huge,
+    stdout = reading.lines(function(line)
+      local now = machine.wire == wire and rex.json.decode(line)
+      if not now then return end
+      machine.failures = 0
+      take(self, machine, wire, now)
+    end),
+    stderr = function(piece)
+      wire.complaint = (wire.complaint .. piece):sub(1, 1000)
+    end,
+  })
+end
+
+-- Connects to a machine, unless it is or that failed a moment ago.
+local function connect(self, machine)
+  if machine.wire or rex.time.monotonic() < (machine.retry_at or 0) then
+    return
+  end
+  local wire = { tries = 0, complaint = "" }
+  machine.wire = wire
+  held.add(function()
+    local now, handle, err = rex.time.monotonic(), wire.handle, nil
+    if machine.wire == wire then
+      if not handle then
+        handle, err = start(self, machine, wire)
+        wire.handle = handle
+        if handle then self:ask(machine) end
+      end
+      local silent = wire.asked_at and now - wire.asked_at > SILENT
+      if handle and handle:running() and not silent then return true end
+      machine.wire, machine.failures = nil, (machine.failures or 0) + 1
+      fail(self, machine, err or wire.complaint)
+    elseif handle and not wire.ending then
+      -- At the end of its input, the command closes its probe.
+      wire.ending = now + ENDING
+      handle:close_stdin()
+    end
+    if not handle then return false end
+    if wire.ending and now < wire.ending and handle:running() then
+      return true
+    end
+    handle:kill()
+    return false
+  end)
 end
 
 -- Asks a machine now. Only one question at a time is on its way to each, so
 -- that no answer overtakes a later one.
-function M:ask(machine)
-  if machine.asking then
-    machine.again = true
+function M:ask(machine, tries)
+  local wire = machine.wire
+  if self.stopped or not wire or not wire.handle then return end
+  if wire.asked_at then
+    wire.again = true
     return
   end
-  if not machine.link or rex.time.monotonic() < (machine.retry_at or 0) then
-    return
-  end
-  machine.asking = true
-  local link = machine.link
-  link:after(0, function()
-    local tries = 0
-    repeat
-      machine.again = false
-      local resource = self.wanted(machine)
-      local now, err = read(machine, resource)
-      if self.stopped or machine.link ~= link then return end
-      local early = take(self, machine, resource, now, err)
-      self.changed()
-      if early and tries < PATIENCE then
-        tries, machine.again = tries + 1, true
-        rex.sleep(SOON)
-      end
-    until not machine.again or self.stopped
-    machine.asking = false
-  end)
+  if rex.time.monotonic() < (machine.retry_at or 0) then return end
+  wire.again, wire.tries = false, tries or 0
+  wire.asked_at, wire.resource = rex.time.monotonic(), self.wanted(machine)
+  wire.handle:write((wire.resource or "") .. "\n")
 end
 
 local function list(self)
@@ -190,7 +218,7 @@ local function list(self)
     if included(host.label) then
       local machine = known[host.id] or { id = host.id }
       known[host.id] = nil
-      machine.name = host.label
+      machine.name, machine.endpoints = host.label, host.endpoints
       machines[#machines + 1] = machine
     end
   end
@@ -210,7 +238,7 @@ function M:tick()
     end
     for _, machine in ipairs(self.machines) do
       if not machine.duplicate then
-        connect(machine)
+        connect(self, machine)
         self:ask(machine)
       end
     end

@@ -1,5 +1,5 @@
--- Declares the block types. "monitor" is the one to open. The others have
--- nothing to show: others.lua says what they are for.
+-- Declares the block types. "monitor" is the one to open. "probe" has nothing
+-- to show: remote.lua says what it is for.
 local cursor = require("rex_top.cursor")
 local machine = require("rex_top.machine")
 local others = require("rex_top.others")
@@ -54,17 +54,6 @@ rex.block_type{
   },
   draw = function(_, frame)
     view.message(frame, "rex-top probe", "A rex-top block uses this.")
-  end,
-}
-
-rex.block_type{
-  name = "anubop.top.link",
-  title = "rex-top link",
-  description = "Asks another machine for a rex-top block on this one.",
-  create = others.linked,
-  close = others.unlinked,
-  draw = function(_, frame)
-    view.message(frame, "rex-top link", "A rex-top block uses this.")
   end,
 }
 
